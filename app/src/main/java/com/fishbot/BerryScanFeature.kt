@@ -43,6 +43,12 @@ object BerryScanFeature : Feature {
     private const val MIN_GREEN_PCT = 10  // зелёного вокруг, %; меньше: «nogreen»
     private const val MAX_YELLOW = 30     // жёлтых/оранжевых точек вокруг (на кадре 2712 px); больше: «label» (текст клана, значок, искры)
     private const val MAX_WHITE = 250     // белых точек вокруг (на кадре 2712 px); больше: «label» (значок клана, цифра уровня); кости и волки рядом (до ~175) допустимы
+    private const val MERGE_R2 = 1.44    // слияние кустов в мире: расстояние меньше 1,2 клетки (разброс одного куста в тесте не больше 0,7)
+    private const val MAX_JUMP = 25      // счётчик X/Y: больше столько клеток за кадр считается ошибкой чтения (пока не подтвердит следующий кадр)
+    private const val GRID_W = 6         // образец цифры: сетка 6 x 10
+    private const val GRID_H = 10
+    private const val BEST_MAX = 58.0    // цифра принимается, если расстояние до образца не больше
+    private const val MARGIN_MIN = 22.0  // и до второго по близости образца дальше хотя бы на столько
     private const val MIN_SEEN = 5        // кусты, увиденные в меньшем числе кадров, в списке KNOWN помечаются «weak»
 
     @Volatile private var runId = 0
@@ -54,6 +60,22 @@ object BerryScanFeature : Feature {
     )
 
     private class Known(var ux: Double, var uy: Double, var seen: Int, val first: Int)
+
+    private class XyRead(val ok: Boolean, val x: Int, val y: Int, val why: String)
+
+    // образцы цифр 0-9: сетка 6 x 10, доля белых точек 0..9 (по строкам сверху вниз)
+    private val DIGIT_TPL = arrayOf(
+        "079991899998990069990068990068990068990069990069899999079991",
+        "999930899930007930006930006930006930007930007930899999999999",
+        "999992899898000068000069079998899991890000991000999997999998",
+        "999992888997000068000068069991069992000068000068899998999991",
+        "870089870089870089880089899999899999000089000089000089000089",
+        "999999999998990000990000999990999999000089000089999999999990",
+        "099990999980990000990000999991999999990099990089999999099990",
+        "999999999999990089990089000089000089000089000089000089000089",
+        "079991899898890078890078079991079991890078891078899998079991",
+        "079992899999990068991068899998079998000068000069069999069991"
+    )
 
     override fun onEnable(host: FeatureHost) {
         host.stopWork()
@@ -100,9 +122,17 @@ object BerryScanFeature : Feature {
         var sheetPx: IntArray? = null
         var sheetW = 0
         var sheetH = 0
+        var lastX = 0
+        var lastY = 0
+        var lastFi = -1
+        var pendX = 0
+        var pendY = 0
+        var pendFi = -1
+        var xyOk = 0
+        var xyBad = 0
         val stamp = System.currentTimeMillis()
         try {
-            log("START p71 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
+            log("START p72 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
                 " scale=" + PX_PER_X + "x" + PX_PER_Y + " px/unit at W=" + REF_W.toInt() + " frames=" + FRAMES)
             if (!waitMs(START_DELAY_MS, myRun)) { why = "disabled"; return }
             var lastPng = -99
@@ -120,28 +150,62 @@ object BerryScanFeature : Feature {
                     val kept = cands.filter { it.why == "ok" }
                     log("F" + fi + " " + f.w + "x" + f.h + " ms=" + ms + " clusters=" + cands.size + " ok=" + kept.size)
                     if (kept.isNotEmpty()) withBush++
+                    val rd = readXy(f)
+                    var curX = 0
+                    var curY = 0
+                    var haveXy = false
+                    if (rd.ok) {
+                        val gap = maxOf(1, fi - lastFi)
+                        val okJump = lastFi < 0 || (Math.abs(rd.x - lastX) <= MAX_JUMP * gap && Math.abs(rd.y - lastY) <= MAX_JUMP * gap)
+                        val okPend = pendFi >= 0 && Math.abs(rd.x - pendX) <= 3 && Math.abs(rd.y - pendY) <= 3
+                        if (okJump || okPend) {
+                            haveXy = true
+                            curX = rd.x
+                            curY = rd.y
+                            lastX = rd.x
+                            lastY = rd.y
+                            lastFi = fi
+                            pendFi = -1
+                        } else {
+                            pendX = rd.x
+                            pendY = rd.y
+                            pendFi = fi
+                        }
+                    }
+                    if (haveXy) {
+                        xyOk++
+                        log("  xy=" + curX + "," + curY)
+                    } else {
+                        xyBad++
+                        log("  xy=? " + (if (rd.ok) "jump " + rd.x + "," + rd.y + " last=" + lastX + "," + lastY else rd.why))
+                    }
                     val s = f.w / REF_W
                     var shown = 0
                     for (c in kept) {
                         val ux = (c.cx - CHAR_X * f.w) / (PX_PER_X * s)
                         val uy = -(c.cy - CHAR_Y * f.h) / (PX_PER_Y * s)
-                        var kn: Known? = null
-                        for (k in known) {
-                            val ddx = k.ux - ux
-                            val ddy = k.uy - uy
-                            if (ddx * ddx + ddy * ddy < 0.64) { kn = k; break }
-                        }
-                        if (kn == null) {
-                            known.add(Known(ux, uy, 1, fi))
-                        } else {
-                            kn.ux = (kn.ux * kn.seen + ux) / (kn.seen + 1)
-                            kn.uy = (kn.uy * kn.seen + uy) / (kn.seen + 1)
-                            kn.seen++
+                        val wx = curX + ux
+                        val wy = curY + uy
+                        if (haveXy) {
+                            var kn: Known? = null
+                            for (k in known) {
+                                val ddx = k.ux - wx
+                                val ddy = k.uy - wy
+                                if (ddx * ddx + ddy * ddy < MERGE_R2) { kn = k; break }
+                            }
+                            if (kn == null) {
+                                known.add(Known(wx, wy, 1, fi))
+                            } else {
+                                kn.ux = (kn.ux * kn.seen + wx) / (kn.seen + 1)
+                                kn.uy = (kn.uy * kn.seen + wy) / (kn.seen + 1)
+                                kn.seen++
+                            }
                         }
                         if (shown++ < 8) {
                             log("  OK c=" + c.cx + "," + c.cy + " box=" + c.x0 + "," + c.y0 + "," + c.w + "," + c.h +
                                 " red=" + c.red + " green=" + c.greenPct + "% yel=" + c.yellow + " wht=" + c.white + " off_px=" + (c.cx - (CHAR_X * f.w).toInt()) + "," +
-                                (c.cy - (CHAR_Y * f.h).toInt()) + " off_units=" + r1(ux) + "," + r1(uy))
+                                (c.cy - (CHAR_Y * f.h).toInt()) + " off_units=" + r1(ux) + "," + r1(uy) +
+                                " world=" + (if (haveXy) r1(wx) + "," + r1(wy) else "?") + (if (c.red > 400) " bigred" else ""))
                         }
                     }
                     var shownR = 0
@@ -183,14 +247,14 @@ object BerryScanFeature : Feature {
             log("ERROR " + e)
         } finally {
             val strong = known.count { it.seen >= MIN_SEEN }
-            log("SUMMARY why=" + why + " frames=" + frames + " with_bush=" + withBush + " png=" + saved + " known=" + strong + " weak=" + (known.size - strong))
+            log("SUMMARY why=" + why + " frames=" + frames + " with_bush=" + withBush + " png=" + saved + " known=" + strong + " weak=" + (known.size - strong) + " xy_ok=" + xyOk + " xy_fail=" + xyBad)
             var num = 0
             for (k in known) {
                 if (k.seen >= MIN_SEEN) {
                     num++
-                    log("KNOWN #" + num + " seen=" + k.seen + " first_frame=" + k.first + " off_units=" + r1(k.ux) + "," + r1(k.uy))
+                    log("KNOWN #" + num + " seen=" + k.seen + " first_frame=" + k.first + " world=" + r1(k.ux) + "," + r1(k.uy))
                 } else {
-                    log("weak seen=" + k.seen + " first_frame=" + k.first + " off_units=" + r1(k.ux) + "," + r1(k.uy))
+                    log("weak seen=" + k.seen + " first_frame=" + k.first + " world=" + r1(k.ux) + "," + r1(k.uy))
                 }
             }
             try {
@@ -205,6 +269,149 @@ object BerryScanFeature : Feature {
             if (runId == myRun) active = false
             if (why == "done") host.toast("Поиск куста закончен. Лог и картинки в «Загрузки»: fishbot_scan_*")
         }
+    }
+
+
+    // ---- чтение счётчика «X: nnn Y: nnn» (внизу слева) ----
+
+    // белый текст счётчика
+    private fun isText(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val b = c and 255
+        return r >= 170 && g >= 170 && b >= 160
+    }
+
+    private fun xyFail(why: String): XyRead = XyRead(false, 0, 0, why)
+
+    private fun readXy(f: ScanFrame): XyRead {
+        val W = f.w
+        val H = f.h
+        val px = f.px
+        val cx0 = (0.06 * W).toInt()
+        val cy0 = (0.94 * H).toInt()
+        val cw = (0.16 * W).toInt()
+        val ch = minOf((0.055 * H).toInt(), H - cy0)
+        if (cw < 120 || ch < 24 || px.size < W * H) return xyFail("small")
+        val xs = cx0 + (0.20 * cw).toInt()
+        val xe = cx0 + cw
+        // полоса строк с текстом
+        val rowCnt = IntArray(ch)
+        var maxRow = 0
+        for (yy in 0 until ch) {
+            val base = (cy0 + yy) * W
+            var n = 0
+            for (x in xs until xe) {
+                if (isText(px[base + x])) n++
+            }
+            rowCnt[yy] = n
+            if (n > maxRow) maxRow = n
+        }
+        if (maxRow < 8) return xyFail("notext")
+        val thr = maxRow / 4
+        var b0 = -1
+        var b1 = -1
+        for (yy in 0 until ch) {
+            if (rowCnt[yy] >= thr) {
+                if (b0 < 0) b0 = yy
+                b1 = yy
+            }
+        }
+        val bh = b1 - b0 + 1
+        if (bh.toDouble() < 0.35 * ch || bh.toDouble() > 0.60 * ch) return xyFail("band" + bh)
+        // столбцы с текстом -> отдельные знаки
+        val nCols = xe - xs
+        val runS = IntArray(16)
+        val runE = IntArray(16)
+        var nRuns = 0
+        var start = -1
+        for (i in 0..nCols) {
+            var has = false
+            if (i < nCols) {
+                val x = xs + i
+                for (yy in b0..b1) {
+                    if (isText(px[(cy0 + yy) * W + x])) { has = true; break }
+                }
+            }
+            if (has) {
+                if (start < 0) start = i
+            } else if (start >= 0) {
+                if (nRuns >= 16) return xyFail("runs")
+                runS[nRuns] = start
+                runE[nRuns] = i - 1
+                nRuns++
+                start = -1
+            }
+        }
+        if (nRuns < 4 || nRuns > 12) return xyFail("runs" + nRuns)
+        // разбор: цифры X, буква Y, двоеточие (узкий знак), цифры Y
+        val dw = bh * 0.6
+        var ci = -1
+        for (i in 0 until nRuns) {
+            val w = runE[i] - runS[i] + 1
+            if (w <= dw * 0.4) {
+                if (ci >= 0) return xyFail("colon2")
+                ci = i
+            } else if (w < dw * 0.7 || w > dw * 1.4) {
+                return xyFail("width" + w)
+            }
+        }
+        if (ci < 2) return xyFail("nocolon")
+        val nx = ci - 1
+        val ny = nRuns - ci - 1
+        if (nx < 1 || nx > 4 || ny < 1 || ny > 4) return xyFail("count")
+        var xv = 0
+        var yv = 0
+        for (i in 0 until nRuns) {
+            if (i == ci || i == ci - 1) continue
+            val d = classifyDigit(f, xs + runS[i], xs + runE[i], cy0 + b0, cy0 + b1)
+            if (d < 0) return xyFail(if (i < ci) "digX" else "digY")
+            if (i < ci) xv = xv * 10 + d else yv = yv * 10 + d
+        }
+        return XyRead(true, xv, yv, "ok")
+    }
+
+    // цифра: -1, если не похожа ни на один образец
+    private fun classifyDigit(f: ScanFrame, xa: Int, xb: Int, ya: Int, yb: Int): Int {
+        val W = f.w
+        val w = xb - xa + 1
+        val h = yb - ya + 1
+        if (w < GRID_W || h < GRID_H) return -1
+        val g = DoubleArray(GRID_W * GRID_H)
+        for (gy in 0 until GRID_H) {
+            val y0 = gy * h / GRID_H
+            val y1 = maxOf(y0 + 1, (gy + 1) * h / GRID_H)
+            for (gx in 0 until GRID_W) {
+                val x0 = gx * w / GRID_W
+                val x1 = maxOf(x0 + 1, (gx + 1) * w / GRID_W)
+                var n = 0
+                for (yy in y0 until y1) {
+                    for (xx in x0 until x1) {
+                        if (isText(f.px[(ya + yy) * W + xa + xx])) n++
+                    }
+                }
+                g[gy * GRID_W + gx] = n * 9.0 / ((y1 - y0) * (x1 - x0))
+            }
+        }
+        var best = 1e9
+        var second = 1e9
+        var bestD = -1
+        for (d in 0 until 10) {
+            val t = DIGIT_TPL[d]
+            var dist = 0.0
+            for (i in 0 until GRID_W * GRID_H) {
+                dist += Math.abs((t[i] - '0') - g[i])
+            }
+            if (dist < best) {
+                second = best
+                best = dist
+                bestD = d
+            } else if (dist < second) {
+                second = dist
+            }
+        }
+        if (best > BEST_MAX || second - best < MARGIN_MIN) return -1
+        return bestD
     }
 
     // красно-оранжевая точка ягоды: яркий красный, зелёного не больше 55% красного, синего не больше 50%
