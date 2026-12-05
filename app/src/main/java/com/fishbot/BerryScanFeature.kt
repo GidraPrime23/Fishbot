@@ -42,7 +42,8 @@ object BerryScanFeature : Feature {
     private const val MAX_RED = 900       // больше: «big»
     private const val MIN_GREEN_PCT = 10  // зелёного вокруг, %; меньше: «nogreen»
     private const val MAX_YELLOW = 30     // жёлтых/оранжевых точек вокруг (на кадре 2712 px); больше: «label» (текст клана, значок, искры)
-    private const val MAX_WHITE = 40      // белых точек вокруг (на кадре 2712 px); больше: «label» (ник, цифра уровня)
+    private const val MAX_WHITE = 250     // белых точек вокруг (на кадре 2712 px); больше: «label» (значок клана, цифра уровня); кости и волки рядом (до ~175) допустимы
+    private const val MIN_SEEN = 5        // кусты, увиденные в меньшем числе кадров, в списке KNOWN помечаются «weak»
 
     @Volatile private var runId = 0
     @Volatile private var active = false
@@ -98,7 +99,7 @@ object BerryScanFeature : Feature {
         val known = ArrayList<Known>()
         val stamp = System.currentTimeMillis()
         try {
-            log("START p69 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
+            log("START p70 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
                 " scale=" + PX_PER_X + "x" + PX_PER_Y + " px/unit at W=" + REF_W.toInt() + " frames=" + FRAMES)
             if (!waitMs(START_DELAY_MS, myRun)) { why = "disabled"; return }
             var lastPng = -99
@@ -161,9 +162,16 @@ object BerryScanFeature : Feature {
             why = "error"
             log("ERROR " + e)
         } finally {
-            log("SUMMARY why=" + why + " frames=" + frames + " with_bush=" + withBush + " png=" + saved + " known=" + known.size)
-            for ((i, k) in known.withIndex()) {
-                log("KNOWN #" + (i + 1) + " seen=" + k.seen + " first_frame=" + k.first + " off_units=" + r1(k.ux) + "," + r1(k.uy))
+            val strong = known.count { it.seen >= MIN_SEEN }
+            log("SUMMARY why=" + why + " frames=" + frames + " with_bush=" + withBush + " png=" + saved + " known=" + strong + " weak=" + (known.size - strong))
+            var num = 0
+            for (k in known) {
+                if (k.seen >= MIN_SEEN) {
+                    num++
+                    log("KNOWN #" + num + " seen=" + k.seen + " first_frame=" + k.first + " off_units=" + r1(k.ux) + "," + r1(k.uy))
+                } else {
+                    log("weak seen=" + k.seen + " first_frame=" + k.first + " off_units=" + r1(k.ux) + "," + r1(k.uy))
+                }
             }
             saveLog(host, sb, stamp)
             if (runId == myRun) active = false
