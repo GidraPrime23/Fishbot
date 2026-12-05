@@ -97,9 +97,12 @@ object BerryScanFeature : Feature {
         var withBush = 0
         var saved = 0
         val known = ArrayList<Known>()
+        var sheetPx: IntArray? = null
+        var sheetW = 0
+        var sheetH = 0
         val stamp = System.currentTimeMillis()
         try {
-            log("START p70 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
+            log("START p71 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
                 " scale=" + PX_PER_X + "x" + PX_PER_Y + " px/unit at W=" + REF_W.toInt() + " frames=" + FRAMES)
             if (!waitMs(START_DELAY_MS, myRun)) { why = "disabled"; return }
             var lastPng = -99
@@ -149,6 +152,23 @@ object BerryScanFeature : Feature {
                                 " red=" + c.red + " green=" + c.greenPct + "% yel=" + c.yellow + " wht=" + c.white)
                         }
                     }
+                    try {
+                        val cx0 = (0.06 * f.w).toInt()
+                        val cy0 = (0.94 * f.h).toInt()
+                        val cw = (0.16 * f.w).toInt()
+                        val ch = minOf((0.055 * f.h).toInt(), f.h - cy0)
+                        if (sheetPx == null) {
+                            sheetW = cw
+                            sheetH = ch
+                            sheetPx = IntArray(cw * ch * FRAMES)
+                        }
+                        val sp = sheetPx
+                        if (sp != null && cw == sheetW && ch == sheetH && fi < FRAMES) {
+                            for (yy in 0 until ch) {
+                                System.arraycopy(f.px, (cy0 + yy) * f.w + cx0, sp, (fi * ch + yy) * cw, cw)
+                            }
+                        }
+                    } catch (_: Throwable) {}
                     if (saved < MAX_PNG && (fi == 0 || (kept.isNotEmpty() && fi - lastPng >= 3))) {
                         saved++
                         lastPng = fi
@@ -173,6 +193,14 @@ object BerryScanFeature : Feature {
                     log("weak seen=" + k.seen + " first_frame=" + k.first + " off_units=" + r1(k.ux) + "," + r1(k.uy))
                 }
             }
+            try {
+                val sp = sheetPx
+                if (sp != null && Build.VERSION.SDK_INT >= 29) {
+                    for (i in sp.indices) sp[i] = sp[i] or (0xFF shl 24)
+                    putPng(host, Bitmap.createBitmap(sp, sheetW, sheetH * FRAMES, Bitmap.Config.ARGB_8888), "fishbot_scan_" + stamp + "_xysheet.png")
+                    log("xysheet rows=" + FRAMES + " row_h=" + sheetH + " w=" + sheetW)
+                }
+            } catch (e: Throwable) { log("xysheet_error " + e) }
             saveLog(host, sb, stamp)
             if (runId == myRun) active = false
             if (why == "done") host.toast("Поиск куста закончен. Лог и картинки в «Загрузки»: fishbot_scan_*")
