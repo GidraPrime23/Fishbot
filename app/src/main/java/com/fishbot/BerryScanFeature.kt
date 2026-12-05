@@ -41,13 +41,15 @@ object BerryScanFeature : Feature {
     private const val MIN_RED = 30        // меньше: «small»
     private const val MAX_RED = 900       // больше: «big»
     private const val MIN_GREEN_PCT = 10  // зелёного вокруг, %; меньше: «nogreen»
+    private const val MAX_YELLOW = 30     // жёлтых/оранжевых точек вокруг (на кадре 2712 px); больше: «label» (текст клана, значок, искры)
+    private const val MAX_WHITE = 40      // белых точек вокруг (на кадре 2712 px); больше: «label» (ник, цифра уровня)
 
     @Volatile private var runId = 0
     @Volatile private var active = false
 
     private class Cand(
         val cx: Int, val cy: Int, val x0: Int, val y0: Int, val w: Int, val h: Int,
-        val red: Int, val greenPct: Int, val why: String
+        val red: Int, val greenPct: Int, val why: String, val yellow: Int, val white: Int
     )
 
     private class Known(var ux: Double, var uy: Double, var seen: Int, val first: Int)
@@ -96,7 +98,7 @@ object BerryScanFeature : Feature {
         val known = ArrayList<Known>()
         val stamp = System.currentTimeMillis()
         try {
-            log("START model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
+            log("START p69 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
                 " scale=" + PX_PER_X + "x" + PX_PER_Y + " px/unit at W=" + REF_W.toInt() + " frames=" + FRAMES)
             if (!waitMs(START_DELAY_MS, myRun)) { why = "disabled"; return }
             var lastPng = -99
@@ -134,7 +136,7 @@ object BerryScanFeature : Feature {
                         }
                         if (shown++ < 8) {
                             log("  OK c=" + c.cx + "," + c.cy + " box=" + c.x0 + "," + c.y0 + "," + c.w + "," + c.h +
-                                " red=" + c.red + " green=" + c.greenPct + "% off_px=" + (c.cx - (CHAR_X * f.w).toInt()) + "," +
+                                " red=" + c.red + " green=" + c.greenPct + "% yel=" + c.yellow + " wht=" + c.white + " off_px=" + (c.cx - (CHAR_X * f.w).toInt()) + "," +
                                 (c.cy - (CHAR_Y * f.h).toInt()) + " off_units=" + r1(ux) + "," + r1(uy))
                         }
                     }
@@ -143,7 +145,7 @@ object BerryScanFeature : Feature {
                         if (c.why == "ok" || c.red < 10) continue
                         if (shownR++ < 8) {
                             log("  no(" + c.why + ") c=" + c.cx + "," + c.cy + " box=" + c.x0 + "," + c.y0 + "," + c.w + "," + c.h +
-                                " red=" + c.red + " green=" + c.greenPct + "%")
+                                " red=" + c.red + " green=" + c.greenPct + "% yel=" + c.yellow + " wht=" + c.white)
                         }
                     }
                     if (saved < MAX_PNG && (fi == 0 || (kept.isNotEmpty() && fi - lastPng >= 3))) {
@@ -290,14 +292,32 @@ object BerryScanFeature : Feature {
                 yy += 2
             }
             val gpct = if (total > 0) green * 100 / total else 0
+            // жёлтые и белые точки вокруг: название клана, ник, цифра уровня, искры у ног; у куста их нет
+            var yel = 0
+            var wht = 0
+            for (y2 in gy0..gy1) {
+                val r2 = y2 * W
+                for (x2 in gx0..gx1) {
+                    val c2 = px[r2 + x2]
+                    val rr = (c2 shr 16) and 255
+                    val gg = (c2 shr 8) and 255
+                    val bb = c2 and 255
+                    if (rr >= 200 && gg >= 150 && bb <= 110 && gg * 10 >= rr * 6) yel++
+                    else if (rr >= 215 && gg >= 215 && bb >= 215) wht++
+                }
+            }
+            val kk = W / REF_W
+            val maxYel = maxOf(5, (MAX_YELLOW * kk * kk).toInt())
+            val maxWht = maxOf(5, (MAX_WHITE * kk * kk).toInt())
             val why = when {
                 n < MIN_RED -> "small"
                 n > MAX_RED -> "big"
                 w > maxW || h > maxH -> "wide"
                 gpct < MIN_GREEN_PCT -> "nogreen"
+                yel > maxYel || wht > maxWht -> "label"
                 else -> "ok"
             }
-            out.add(Cand((sumX / n).toInt(), (sumY / n).toInt(), minX, minY, w, h, n, gpct, why))
+            out.add(Cand((sumX / n).toInt(), (sumY / n).toInt(), minX, minY, w, h, n, gpct, why, yel, wht))
         }
         out.sortByDescending { it.red }
         return out
