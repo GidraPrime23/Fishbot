@@ -51,6 +51,11 @@ object BerryScanFeature : Feature {
     private const val MARGIN_MIN = 22.0  // и до второго по близости образца дальше хотя бы на столько
     private const val FOLIAGE_PAD = 6    // рамка красного расширяется на столько px (на кадре 2712 px) при подсчёте листвы
     private const val MIN_FOLIAGE_PCT = 30  // листвы в рамке меньше, %: «drop» (упавшие ягоды), а не куст
+    private const val MIN_DROP_W = 24      // упавшие ягоды: рамка красного не уже стольких px (на кадре 2712 px); уже: «item» (предмет с убитого: ящик, пузырёк)
+    private const val BUSH_FILE = "fishbot_bushes.txt"  // список кустов в «Загрузках» (удалить файл = очистить список)
+    private const val MIN_SEEN_SAVE = 3    // куст из запуска попадает в список, если виден не меньше стольких кадров
+    private const val BUSH_CHECK_PCT = 15  // самопроверка: листвы в окне 90 x 70 px на месте записанного куста не меньше, %
+    private const val MISS_MAX = 3         // столько запусков подряд без листвы на месте куста: куст удаляется из списка
     private const val MIN_SEEN = 5        // кусты, увиденные в меньшем числе кадров, в списке KNOWN помечаются «weak»
 
     @Volatile private var runId = 0
@@ -64,6 +69,12 @@ object BerryScanFeature : Feature {
     private class Known(var ux: Double, var uy: Double, var seen: Int, val first: Int)
 
     private class XyRead(val ok: Boolean, val x: Int, val y: Int, val why: String)
+
+    // запись списка кустов: мировые координаты, сколько раз виден, промахи самопроверки подряд, время (мс); chk и fol считаются за запуск
+    private class Saved(var x: Double, var y: Double, var seen: Int, var miss: Int, var last: Long) {
+        var chk = 0
+        var fol = 0
+    }
 
     // образцы цифр 0-9: сетка 6 x 10, доля белых точек 0..9 (по строкам сверху вниз)
     private val DIGIT_TPL = arrayOf(
@@ -122,6 +133,8 @@ object BerryScanFeature : Feature {
         var saved = 0
         val known = ArrayList<Known>()
         val knownDrop = ArrayList<Known>()
+        val bl = loadBushList(host)
+        val blLoaded = bl.size
         var sheetPx: IntArray? = null
         var sheetW = 0
         var sheetH = 0
@@ -135,7 +148,7 @@ object BerryScanFeature : Feature {
         var xyBad = 0
         val stamp = System.currentTimeMillis()
         try {
-            log("START p73 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
+            log("START p74 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
                 " scale=" + PX_PER_X + "x" + PX_PER_Y + " px/unit at W=" + REF_W.toInt() + " frames=" + FRAMES)
             if (!waitMs(START_DELAY_MS, myRun)) { why = "disabled"; return }
             var lastPng = -99
@@ -181,6 +194,23 @@ object BerryScanFeature : Feature {
                     } else {
                         xyBad++
                         log("  xy=? " + (if (rd.ok) "jump " + rd.x + "," + rd.y + " last=" + lastX + "," + lastY else rd.why))
+                    }
+                    if (haveXy && bl.isNotEmpty()) {
+                        val sc = f.w / REF_W
+                        val jx0c = 0.160 * f.w - 0.16 * f.h
+                        val jx1c = 0.160 * f.w + 0.16 * f.h
+                        val jy0c = 0.730 * f.h - 0.16 * f.h
+                        for (sv in bl) {
+                            val ex = CHAR_X * f.w + (sv.x - curX) * PX_PER_X * sc
+                            val ey = CHAR_Y * f.h - (sv.y - curY) * PX_PER_Y * sc
+                            val hw = 45.0 * sc
+                            val hh = 35.0 * sc
+                            if (ex - hw < 0.10 * f.w || ex + hw > 0.82 * f.w || ey - hh < 0.12 * f.h || ey + hh > 0.84 * f.h) continue
+                            if (ex + hw > jx0c && ex - hw < jx1c && ey + hh > jy0c) continue
+                            if (ex - hw < 0.25 * f.w && ey - hh < 0.30 * f.h) continue
+                            sv.chk++
+                            if (foliageShare(f, ex.toInt(), ey.toInt(), hw.toInt(), hh.toInt()) >= BUSH_CHECK_PCT) sv.fol++
+                        }
                     }
                     val s = f.w / REF_W
                     var shown = 0
@@ -293,6 +323,53 @@ object BerryScanFeature : Feature {
                 log("DROP #" + dn + " seen=" + d.seen + " first_frame=" + d.first + " world=" + r1(d.ux) + "," + r1(d.uy))
             }
             try {
+                val now = System.currentTimeMillis()
+                var merged = 0
+                var added = 0
+                for (k in known) {
+                    if (k.seen < MIN_SEEN_SAVE) continue
+                    var hit: Saved? = null
+                    for (sv in bl) {
+                        val ddx = sv.x - k.ux
+                        val ddy = sv.y - k.uy
+                        if (ddx * ddx + ddy * ddy < MERGE_R2) { hit = sv; break }
+                    }
+                    if (hit == null) {
+                        bl.add(Saved(k.ux, k.uy, k.seen, 0, now))
+                        added++
+                    } else {
+                        val w1 = minOf(hit.seen, 50)
+                        hit.x = (hit.x * w1 + k.ux * k.seen) / (w1 + k.seen)
+                        hit.y = (hit.y * w1 + k.uy * k.seen) / (w1 + k.seen)
+                        hit.seen += k.seen
+                        hit.miss = 0
+                        hit.last = now
+                        merged++
+                    }
+                }
+                var removed = 0
+                val iter = bl.iterator()
+                while (iter.hasNext()) {
+                    val sv = iter.next()
+                    if (sv.last != now && sv.chk >= 3) {
+                        if (sv.fol == 0) sv.miss++ else sv.miss = 0
+                    }
+                    if (sv.miss >= MISS_MAX) {
+                        iter.remove()
+                        removed++
+                    }
+                }
+                var li = 0
+                for (sv in bl) {
+                    li++
+                    log("LIST #" + li + " world=" + r1(sv.x) + "," + r1(sv.y) + " seen=" + sv.seen + " miss=" + sv.miss + " chk=" + sv.chk + " fol=" + sv.fol)
+                }
+                log("BUSHLIST loaded=" + blLoaded + " merged=" + merged + " added=" + added + " removed=" + removed + " total=" + bl.size)
+                saveBushList(host, bl) { m -> log(m) }
+            } catch (e: Throwable) {
+                log("bushlist_error " + e)
+            }
+            try {
                 val sp = sheetPx
                 if (sp != null && Build.VERSION.SDK_INT >= 29) {
                     for (i in sp.indices) sp[i] = sp[i] or (0xFF shl 24)
@@ -329,7 +406,7 @@ object BerryScanFeature : Feature {
         val ch = minOf((0.055 * H).toInt(), H - cy0)
         if (cw < 120 || ch < 24 || px.size < W * H) return xyFail("small")
         val xs = cx0 + (0.20 * cw).toInt()
-        val xe = cx0 + cw
+        val xe = cx0 + (0.70 * cw).toInt()
         // полоса строк с текстом
         val rowCnt = IntArray(ch)
         var maxRow = 0
@@ -447,6 +524,86 @@ object BerryScanFeature : Feature {
         }
         if (best > BEST_MAX || second - best < MARGIN_MIN) return -1
         return bestD
+    }
+
+    // ---- список кустов в файле (папка «Загрузки», Android 10+) ----
+
+    private fun findBushFileUri(ctx: android.content.Context): android.net.Uri? {
+        val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val c = ctx.contentResolver.query(base, arrayOf(MediaStore.MediaColumns._ID),
+            MediaStore.MediaColumns.DISPLAY_NAME + "=?", arrayOf(BUSH_FILE), null)
+        c?.use {
+            if (it.moveToFirst()) return android.content.ContentUris.withAppendedId(base, it.getLong(0))
+        }
+        return null
+    }
+
+    private fun loadBushList(host: FeatureHost): ArrayList<Saved> {
+        val out = ArrayList<Saved>()
+        try {
+            if (Build.VERSION.SDK_INT < 29) return out
+            val ctx = host.appContext()
+            val u = findBushFileUri(ctx) ?: return out
+            val text = ctx.contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: return out
+            for (line in text.split("\n")) {
+                val t = line.trim()
+                if (t.isEmpty() || t.startsWith("#")) continue
+                val p = t.split(" ")
+                if (p.size < 5) continue
+                out.add(Saved(p[0].toDouble(), p[1].toDouble(), p[2].toInt(), p[3].toInt(), p[4].toLong()))
+            }
+        } catch (_: Throwable) {}
+        return out
+    }
+
+    private fun saveBushList(host: FeatureHost, list: List<Saved>, log: (String) -> Unit) {
+        try {
+            if (Build.VERSION.SDK_INT < 29) return
+            val ctx = host.appContext()
+            val text = StringBuilder()
+            text.append("# fishbot_bushes: x y seen miss last_ms (удалите этот файл, чтобы очистить список кустов)\n")
+            for (s in list) {
+                text.append(Math.round(s.x * 100.0) / 100.0).append(' ')
+                text.append(Math.round(s.y * 100.0) / 100.0).append(' ')
+                text.append(s.seen).append(' ').append(s.miss).append(' ').append(s.last).append('\n')
+            }
+            var u = findBushFileUri(ctx)
+            if (u == null) {
+                val cv = ContentValues()
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, BUSH_FILE)
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download")
+                u = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+            }
+            if (u == null) {
+                log("bushlist_save_error no_uri")
+                return
+            }
+            ctx.contentResolver.openOutputStream(u, "wt")?.use { it.write(text.toString().toByteArray(Charsets.UTF_8)) }
+        } catch (e: Throwable) {
+            log("bushlist_save_error " + e)
+        }
+    }
+
+    // доля листвы в окне (центр cx, cy; полуразмеры hw, hh), каждая вторая точка
+    private fun foliageShare(f: ScanFrame, cx: Int, cy: Int, hw: Int, hh: Int): Int {
+        val x0 = maxOf(0, cx - hw)
+        val x1 = minOf(f.w - 1, cx + hw)
+        val y0 = maxOf(0, cy - hh)
+        val y1 = minOf(f.h - 1, cy + hh)
+        var n = 0
+        var t = 0
+        var y = y0
+        while (y <= y1) {
+            var x = x0
+            while (x <= x1) {
+                t++
+                if (isFoliage(f.px[y * f.w + x])) n++
+                x += 2
+            }
+            y += 2
+        }
+        return if (t > 0) n * 100 / t else 0
     }
 
     // листва куста: у травы синий канал высокий (~114), у листвы низкий (~60-80)
@@ -617,7 +774,7 @@ object BerryScanFeature : Feature {
                 w > maxW || h > maxH -> "wide"
                 gpct < MIN_GREEN_PCT -> "nogreen"
                 yel > maxYel || wht > maxWht -> "label"
-                folPct < MIN_FOLIAGE_PCT -> "drop"
+                folPct < MIN_FOLIAGE_PCT -> if (w >= maxOf(8, (MIN_DROP_W * kk).toInt())) "drop" else "item"
                 else -> "ok"
             }
             out.add(Cand((sumX / n).toInt(), (sumY / n).toInt(), minX, minY, w, h, n, gpct, why, yel, wht, folPct))
