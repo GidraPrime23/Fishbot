@@ -51,6 +51,7 @@ object BerryScanFeature : Feature {
     private const val MARGIN_MIN = 22.0  // и до второго по близости образца дальше хотя бы на столько
     private const val FOLIAGE_PAD = 6    // рамка красного расширяется на столько px (на кадре 2712 px) при подсчёте листвы
     private const val MIN_FOLIAGE_PCT = 30  // листвы в рамке меньше, %: «drop» (упавшие ягоды), а не куст
+    private const val MIN_ICON_WHITE = 40   // зона плашки: значок «!» только если белых точек вокруг не меньше стольких (на кадре 2712 px); у упавших ягод их 0
     private const val MIN_DROP_W = 24      // упавшие ягоды: рамка красного не уже стольких px (на кадре 2712 px); уже: «item» (предмет с убитого: ящик, пузырёк)
     private const val BUSH_FILE = "fishbot_bushes.txt"  // список кустов в «Загрузках» (удалить файл = очистить список)
     private const val MIN_SEEN_SAVE = 3    // куст из запуска попадает в список, если виден не меньше стольких кадров
@@ -777,7 +778,7 @@ object BerryScanFeature : Feature {
                 w > maxW || h > maxH -> "wide"
                 gpct < MIN_GREEN_PCT -> "nogreen"
                 yel > maxYel || wht > maxWht -> "label"
-                folPct < MIN_FOLIAGE_PCT && inBanner -> "item"
+                folPct < MIN_FOLIAGE_PCT && inBanner && wht >= maxOf(5, (MIN_ICON_WHITE * kk * kk).toInt()) -> "item"
                 folPct < MIN_FOLIAGE_PCT -> if (w >= maxOf(8, (MIN_DROP_W * kk).toInt())) "drop" else "item"
                 else -> "ok"
             }
