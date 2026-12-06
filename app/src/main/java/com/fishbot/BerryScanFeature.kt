@@ -768,12 +768,16 @@ object BerryScanFeature : Feature {
             val kk = W / REF_W
             val maxYel = maxOf(5, (MAX_YELLOW * kk * kk).toInt())
             val maxWht = maxOf(5, (MAX_WHITE * kk * kk).toInt())
+            val bcx = (sumX / n).toInt()
+            val bcy = (sumY / n).toInt()
+            val inBanner = bcx >= (0.33 * W).toInt() && bcx <= (0.67 * W).toInt() && bcy >= (0.12 * H).toInt() && bcy <= (0.25 * H).toInt()
             val why = when {
                 n < MIN_RED -> "small"
                 n > MAX_RED -> "big"
                 w > maxW || h > maxH -> "wide"
                 gpct < MIN_GREEN_PCT -> "nogreen"
                 yel > maxYel || wht > maxWht -> "label"
+                folPct < MIN_FOLIAGE_PCT && inBanner -> "item"
                 folPct < MIN_FOLIAGE_PCT -> if (w >= maxOf(8, (MIN_DROP_W * kk).toInt())) "drop" else "item"
                 else -> "ok"
             }
