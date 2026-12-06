@@ -55,12 +55,12 @@ object BerryScanFeature : Feature {
     private const val MIN_DROP_W = 24      // упавшие ягоды: рамка красного не уже стольких px (на кадре 2712 px); уже: «item» (предмет с убитого: ящик, пузырёк)
     private const val MAX_DROP_H_PCT = 120  // упавшие ягоды: высота рамки не больше стольких % её ширины; выше: «item» (кучи ягод лежат шире, чем высоки: 12-20 px при ширине 29-33)
     private const val DROP_BIND_R2 = 5.29   // привязка кучи упавших ягод к кусту списка: расстояние меньше 2,3 клетки (в тестах 0,6-2,2), квадрат
-    private const val EMPTY_MIN_W = 85      // пустой куст: ширина рамки листвы от стольких px (на кадре 2712 px)
-    private const val EMPTY_MAX_W = 130     // ... до стольких px
-    private const val EMPTY_MIN_H = 75      // высота от
-    private const val EMPTY_MAX_H = 115     // высота до
+    private const val EMPTY_MIN_W = 55      // пустой куст: ширина рамки листвы от стольких px (на кадре 2712 px; пустой ~61)
+    private const val EMPTY_MAX_W = 72      // ... до стольких px
+    private const val EMPTY_MIN_H = 44      // высота от (пустой ~52)
+    private const val EMPTY_MAX_H = 60      // высота до
     private const val EMPTY_MAX_RED = 15    // красных точек вокруг не больше (у кустов с ягодами 47-122)
-    private const val EMPTY_MIN_RIM = 90    // рыжих точек ободка под кустом не меньше (сетка через 2 px; пустые 140-160, с ягодами 24-45)
+    private const val EMPTY_MIN_RIM = 70    // рыжих точек ободка под кустом не меньше (сетка через 2 px; у малых пустых 78-111)
     private const val BUSH_FILE = "fishbot_bushes.txt"  // список кустов в «Загрузках» (удалить файл = очистить список)
     private const val MIN_SEEN_SAVE = 3    // куст из запуска попадает в список, если виден не меньше стольких кадров
     private const val BUSH_CHECK_PCT = 15  // самопроверка: листвы в окне 90 x 70 px на месте записанного куста не меньше, %
@@ -160,7 +160,7 @@ object BerryScanFeature : Feature {
         var xyBad = 0
         val stamp = System.currentTimeMillis()
         try {
-            log("START p78 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
+            log("START p79 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
                 " scale=" + PX_PER_X + "x" + PX_PER_Y + " px/unit at W=" + REF_W.toInt() + " frames=" + FRAMES)
             if (!waitMs(START_DELAY_MS, myRun)) { why = "disabled"; return }
             var lastPng = -99
