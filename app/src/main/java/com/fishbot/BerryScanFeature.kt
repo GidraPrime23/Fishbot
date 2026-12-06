@@ -49,6 +49,8 @@ object BerryScanFeature : Feature {
     private const val GRID_H = 10
     private const val BEST_MAX = 58.0    // цифра принимается, если расстояние до образца не больше
     private const val MARGIN_MIN = 22.0  // и до второго по близости образца дальше хотя бы на столько
+    private const val FOLIAGE_PAD = 6    // рамка красного расширяется на столько px (на кадре 2712 px) при подсчёте листвы
+    private const val MIN_FOLIAGE_PCT = 30  // листвы в рамке меньше, %: «drop» (упавшие ягоды), а не куст
     private const val MIN_SEEN = 5        // кусты, увиденные в меньшем числе кадров, в списке KNOWN помечаются «weak»
 
     @Volatile private var runId = 0
@@ -56,7 +58,7 @@ object BerryScanFeature : Feature {
 
     private class Cand(
         val cx: Int, val cy: Int, val x0: Int, val y0: Int, val w: Int, val h: Int,
-        val red: Int, val greenPct: Int, val why: String, val yellow: Int, val white: Int
+        val red: Int, val greenPct: Int, val why: String, val yellow: Int, val white: Int, val fol: Int
     )
 
     private class Known(var ux: Double, var uy: Double, var seen: Int, val first: Int)
@@ -119,6 +121,7 @@ object BerryScanFeature : Feature {
         var withBush = 0
         var saved = 0
         val known = ArrayList<Known>()
+        val knownDrop = ArrayList<Known>()
         var sheetPx: IntArray? = null
         var sheetW = 0
         var sheetH = 0
@@ -132,7 +135,7 @@ object BerryScanFeature : Feature {
         var xyBad = 0
         val stamp = System.currentTimeMillis()
         try {
-            log("START p72 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
+            log("START p73 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
                 " scale=" + PX_PER_X + "x" + PX_PER_Y + " px/unit at W=" + REF_W.toInt() + " frames=" + FRAMES)
             if (!waitMs(START_DELAY_MS, myRun)) { why = "disabled"; return }
             var lastPng = -99
@@ -148,7 +151,7 @@ object BerryScanFeature : Feature {
                     val cands = findBushes(f)
                     val ms = SystemClock.elapsedRealtime() - t1
                     val kept = cands.filter { it.why == "ok" }
-                    log("F" + fi + " " + f.w + "x" + f.h + " ms=" + ms + " clusters=" + cands.size + " ok=" + kept.size)
+                    log("F" + fi + " " + f.w + "x" + f.h + " ms=" + ms + " clusters=" + cands.size + " ok=" + kept.size + " drop=" + cands.count { it.why == "drop" })
                     if (kept.isNotEmpty()) withBush++
                     val rd = readXy(f)
                     var curX = 0
@@ -205,12 +208,39 @@ object BerryScanFeature : Feature {
                             log("  OK c=" + c.cx + "," + c.cy + " box=" + c.x0 + "," + c.y0 + "," + c.w + "," + c.h +
                                 " red=" + c.red + " green=" + c.greenPct + "% yel=" + c.yellow + " wht=" + c.white + " off_px=" + (c.cx - (CHAR_X * f.w).toInt()) + "," +
                                 (c.cy - (CHAR_Y * f.h).toInt()) + " off_units=" + r1(ux) + "," + r1(uy) +
-                                " world=" + (if (haveXy) r1(wx) + "," + r1(wy) else "?") + (if (c.red > 400) " bigred" else ""))
+                                " world=" + (if (haveXy) r1(wx) + "," + r1(wy) else "?") + " fol=" + c.fol + "%")
+                        }
+                    }
+                    var shownD = 0
+                    for (c in cands) {
+                        if (c.why != "drop") continue
+                        val dux = (c.cx - CHAR_X * f.w) / (PX_PER_X * s)
+                        val duy = -(c.cy - CHAR_Y * f.h) / (PX_PER_Y * s)
+                        val dwx = curX + dux
+                        val dwy = curY + duy
+                        if (haveXy) {
+                            var dk: Known? = null
+                            for (k in knownDrop) {
+                                val ddx = k.ux - dwx
+                                val ddy = k.uy - dwy
+                                if (ddx * ddx + ddy * ddy < MERGE_R2) { dk = k; break }
+                            }
+                            if (dk == null) {
+                                knownDrop.add(Known(dwx, dwy, 1, fi))
+                            } else {
+                                dk.ux = (dk.ux * dk.seen + dwx) / (dk.seen + 1)
+                                dk.uy = (dk.uy * dk.seen + dwy) / (dk.seen + 1)
+                                dk.seen++
+                            }
+                        }
+                        if (shownD++ < 8) {
+                            log("  DROP c=" + c.cx + "," + c.cy + " box=" + c.x0 + "," + c.y0 + "," + c.w + "," + c.h +
+                                " red=" + c.red + " fol=" + c.fol + "% world=" + (if (haveXy) r1(dwx) + "," + r1(dwy) else "?"))
                         }
                     }
                     var shownR = 0
                     for (c in cands) {
-                        if (c.why == "ok" || c.red < 10) continue
+                        if (c.why == "ok" || c.why == "drop" || c.red < 10) continue
                         if (shownR++ < 8) {
                             log("  no(" + c.why + ") c=" + c.cx + "," + c.cy + " box=" + c.x0 + "," + c.y0 + "," + c.w + "," + c.h +
                                 " red=" + c.red + " green=" + c.greenPct + "% yel=" + c.yellow + " wht=" + c.white)
@@ -247,7 +277,7 @@ object BerryScanFeature : Feature {
             log("ERROR " + e)
         } finally {
             val strong = known.count { it.seen >= MIN_SEEN }
-            log("SUMMARY why=" + why + " frames=" + frames + " with_bush=" + withBush + " png=" + saved + " known=" + strong + " weak=" + (known.size - strong) + " xy_ok=" + xyOk + " xy_fail=" + xyBad)
+            log("SUMMARY why=" + why + " frames=" + frames + " with_bush=" + withBush + " png=" + saved + " known=" + strong + " weak=" + (known.size - strong) + " xy_ok=" + xyOk + " xy_fail=" + xyBad + " drops=" + knownDrop.size)
             var num = 0
             for (k in known) {
                 if (k.seen >= MIN_SEEN) {
@@ -256,6 +286,11 @@ object BerryScanFeature : Feature {
                 } else {
                     log("weak seen=" + k.seen + " first_frame=" + k.first + " world=" + r1(k.ux) + "," + r1(k.uy))
                 }
+            }
+            var dn = 0
+            for (d in knownDrop) {
+                dn++
+                log("DROP #" + dn + " seen=" + d.seen + " first_frame=" + d.first + " world=" + r1(d.ux) + "," + r1(d.uy))
             }
             try {
                 val sp = sheetPx
@@ -414,6 +449,14 @@ object BerryScanFeature : Feature {
         return bestD
     }
 
+    // листва куста: у травы синий канал высокий (~114), у листвы низкий (~60-80)
+    private fun isFoliage(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val b = c and 255
+        return b <= 95 && g >= r && g >= b + 40
+    }
+
     // красно-оранжевая точка ягоды: яркий красный, зелёного не больше 55% красного, синего не больше 50%
     private fun isRed(c: Int): Boolean {
         val r = (c shr 16) and 255
@@ -549,6 +592,22 @@ object BerryScanFeature : Feature {
                     else if (rr >= 215 && gg >= 215 && bb >= 215) wht++
                 }
             }
+            val kf = W / REF_W
+            val fp = maxOf(2, (FOLIAGE_PAD * kf).toInt())
+            val fx0 = maxOf(0, minX - fp)
+            val fx1 = minOf(W - 1, maxX + fp)
+            val fy0 = maxOf(0, minY - fp)
+            val fy1 = minOf(H - 1, maxY + fp)
+            var folN = 0
+            var folT = 0
+            for (y3 in fy0..fy1) {
+                val r3 = y3 * W
+                for (x3 in fx0..fx1) {
+                    folT++
+                    if (isFoliage(px[r3 + x3])) folN++
+                }
+            }
+            val folPct = if (folT > 0) folN * 100 / folT else 0
             val kk = W / REF_W
             val maxYel = maxOf(5, (MAX_YELLOW * kk * kk).toInt())
             val maxWht = maxOf(5, (MAX_WHITE * kk * kk).toInt())
@@ -558,9 +617,10 @@ object BerryScanFeature : Feature {
                 w > maxW || h > maxH -> "wide"
                 gpct < MIN_GREEN_PCT -> "nogreen"
                 yel > maxYel || wht > maxWht -> "label"
+                folPct < MIN_FOLIAGE_PCT -> "drop"
                 else -> "ok"
             }
-            out.add(Cand((sumX / n).toInt(), (sumY / n).toInt(), minX, minY, w, h, n, gpct, why, yel, wht))
+            out.add(Cand((sumX / n).toInt(), (sumY / n).toInt(), minX, minY, w, h, n, gpct, why, yel, wht, folPct))
         }
         out.sortByDescending { it.red }
         return out
@@ -592,13 +652,14 @@ object BerryScanFeature : Feature {
             for (c in cands) {
                 if (c.why != "ok" && c.red < 10) continue
                 val ok = c.why == "ok"
+                val dr = c.why == "drop"
                 p.style = Paint.Style.STROKE
-                p.strokeWidth = if (ok) 5f else 2f
-                p.color = if (ok) Color.GREEN else Color.RED
+                p.strokeWidth = if (ok || dr) 5f else 2f
+                p.color = if (ok) Color.GREEN else if (dr) Color.MAGENTA else Color.RED
                 val pad = 14f
                 cv.drawRect(c.x0 - pad, c.y0 - pad, (c.x0 + c.w) + pad, (c.y0 + c.h) + pad, p)
                 p.style = Paint.Style.FILL
-                cv.drawText((if (ok) "ok " else c.why + " ") + c.red, c.x0.toFloat(), c.y0 - pad - 6f, p)
+                cv.drawText((if (ok) "bush " else c.why + " ") + c.red, c.x0.toFloat(), c.y0 - pad - 6f, p)
             }
             putPng(host, m, "fishbot_scan_" + stamp + "_f" + fi + ".png")
         } catch (e: Throwable) {
