@@ -53,6 +53,8 @@ object BerryScanFeature : Feature {
     private const val MIN_FOLIAGE_PCT = 30  // листвы в рамке меньше, %: «drop» (упавшие ягоды), а не куст
     private const val MIN_ICON_WHITE = 40   // зона плашки: значок «!» только если белых точек вокруг не меньше стольких (на кадре 2712 px); у упавших ягод их 0
     private const val MIN_DROP_W = 24      // упавшие ягоды: рамка красного не уже стольких px (на кадре 2712 px); уже: «item» (предмет с убитого: ящик, пузырёк)
+    private const val MAX_DROP_H_PCT = 120  // упавшие ягоды: высота рамки не больше стольких % её ширины; выше: «item» (кучи ягод лежат шире, чем высоки: 12-20 px при ширине 29-33)
+    private const val DROP_BIND_R2 = 5.29   // привязка кучи упавших ягод к кусту списка: расстояние меньше 2,3 клетки (в тестах 0,6-2,2), квадрат
     private const val BUSH_FILE = "fishbot_bushes.txt"  // список кустов в «Загрузках» (удалить файл = очистить список)
     private const val MIN_SEEN_SAVE = 3    // куст из запуска попадает в список, если виден не меньше стольких кадров
     private const val BUSH_CHECK_PCT = 15  // самопроверка: листвы в окне 90 x 70 px на месте записанного куста не меньше, %
@@ -365,6 +367,24 @@ object BerryScanFeature : Feature {
                     li++
                     log("LIST #" + li + " world=" + r1(sv.x) + "," + r1(sv.y) + " seen=" + sv.seen + " miss=" + sv.miss + " chk=" + sv.chk + " fol=" + sv.fol)
                 }
+                var dbi = 0
+                var dbBound = 0
+                for (d in knownDrop) {
+                    dbi++
+                    var best = 0
+                    var bestD2 = DROP_BIND_R2
+                    var bi = 0
+                    for (sv in bl) {
+                        bi++
+                        val ddx = sv.x - d.ux
+                        val ddy = sv.y - d.uy
+                        val d2 = ddx * ddx + ddy * ddy
+                        if (d2 < bestD2) { bestD2 = d2; best = bi }
+                    }
+                    if (best > 0) dbBound++
+                    log("DROPBIND #" + dbi + " world=" + r1(d.ux) + "," + r1(d.uy) + " seen=" + d.seen + " bush=" + (if (best > 0) "#" + best + " dist=" + r1(Math.sqrt(bestD2)) else "none"))
+                }
+                log("DROPBIND total=" + knownDrop.size + " bound=" + dbBound + " free=" + (knownDrop.size - dbBound))
                 log("BUSHLIST loaded=" + blLoaded + " merged=" + merged + " added=" + added + " removed=" + removed + " total=" + bl.size)
                 saveBushList(host, bl) { m -> log(m) }
             } catch (e: Throwable) {
@@ -779,7 +799,7 @@ object BerryScanFeature : Feature {
                 gpct < MIN_GREEN_PCT -> "nogreen"
                 yel > maxYel || wht > maxWht -> "label"
                 folPct < MIN_FOLIAGE_PCT && inBanner && wht >= maxOf(5, (MIN_ICON_WHITE * kk * kk).toInt()) -> "item"
-                folPct < MIN_FOLIAGE_PCT -> if (w >= maxOf(8, (MIN_DROP_W * kk).toInt())) "drop" else "item"
+                folPct < MIN_FOLIAGE_PCT -> if (w >= maxOf(8, (MIN_DROP_W * kk).toInt()) && h * 100 <= w * MAX_DROP_H_PCT) "drop" else "item"
                 else -> "ok"
             }
             out.add(Cand((sumX / n).toInt(), (sumY / n).toInt(), minX, minY, w, h, n, gpct, why, yel, wht, folPct))
