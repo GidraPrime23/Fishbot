@@ -55,6 +55,12 @@ object BerryScanFeature : Feature {
     private const val MIN_DROP_W = 24      // упавшие ягоды: рамка красного не уже стольких px (на кадре 2712 px); уже: «item» (предмет с убитого: ящик, пузырёк)
     private const val MAX_DROP_H_PCT = 120  // упавшие ягоды: высота рамки не больше стольких % её ширины; выше: «item» (кучи ягод лежат шире, чем высоки: 12-20 px при ширине 29-33)
     private const val DROP_BIND_R2 = 5.29   // привязка кучи упавших ягод к кусту списка: расстояние меньше 2,3 клетки (в тестах 0,6-2,2), квадрат
+    private const val EMPTY_MIN_W = 85      // пустой куст: ширина рамки листвы от стольких px (на кадре 2712 px)
+    private const val EMPTY_MAX_W = 130     // ... до стольких px
+    private const val EMPTY_MIN_H = 75      // высота от
+    private const val EMPTY_MAX_H = 115     // высота до
+    private const val EMPTY_MAX_RED = 15    // красных точек вокруг не больше (у кустов с ягодами 47-122)
+    private const val EMPTY_MIN_RIM = 90    // рыжих точек ободка под кустом не меньше (сетка через 2 px; пустые 140-160, с ягодами 24-45)
     private const val BUSH_FILE = "fishbot_bushes.txt"  // список кустов в «Загрузках» (удалить файл = очистить список)
     private const val MIN_SEEN_SAVE = 3    // куст из запуска попадает в список, если виден не меньше стольких кадров
     private const val BUSH_CHECK_PCT = 15  // самопроверка: листвы в окне 90 x 70 px на месте записанного куста не меньше, %
@@ -70,6 +76,8 @@ object BerryScanFeature : Feature {
     )
 
     private class Known(var ux: Double, var uy: Double, var seen: Int, val first: Int)
+
+    private class Empt(val cx: Int, val cy: Int, val x0: Int, val y0: Int, val w: Int, val h: Int, val cells: Int, val rim: Int, val red: Int)
 
     private class XyRead(val ok: Boolean, val x: Int, val y: Int, val why: String)
 
@@ -136,6 +144,7 @@ object BerryScanFeature : Feature {
         var saved = 0
         val known = ArrayList<Known>()
         val knownDrop = ArrayList<Known>()
+        val knownEmpty = ArrayList<Known>()
         val bl = loadBushList(host)
         val blLoaded = bl.size
         var sheetPx: IntArray? = null
@@ -151,7 +160,7 @@ object BerryScanFeature : Feature {
         var xyBad = 0
         val stamp = System.currentTimeMillis()
         try {
-            log("START p74 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
+            log("START p78 model=" + Build.MODEL + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w0 + "x" + h0 +
                 " scale=" + PX_PER_X + "x" + PX_PER_Y + " px/unit at W=" + REF_W.toInt() + " frames=" + FRAMES)
             if (!waitMs(START_DELAY_MS, myRun)) { why = "disabled"; return }
             var lastPng = -99
@@ -271,6 +280,35 @@ object BerryScanFeature : Feature {
                                 " red=" + c.red + " fol=" + c.fol + "% world=" + (if (haveXy) r1(dwx) + "," + r1(dwy) else "?"))
                         }
                     }
+                    try {
+                        val emp = findEmptyBushes(f)
+                        var shownE = 0
+                        for (e in emp) {
+                            val eux = (e.cx - CHAR_X * f.w) / (PX_PER_X * s)
+                            val euy = -(e.cy - CHAR_Y * f.h) / (PX_PER_Y * s)
+                            val ewx = curX + eux
+                            val ewy = curY + euy
+                            if (haveXy) {
+                                var ek: Known? = null
+                                for (k in knownEmpty) {
+                                    val ddx = k.ux - ewx
+                                    val ddy = k.uy - ewy
+                                    if (ddx * ddx + ddy * ddy < MERGE_R2) { ek = k; break }
+                                }
+                                if (ek == null) {
+                                    knownEmpty.add(Known(ewx, ewy, 1, fi))
+                                } else {
+                                    ek.ux = (ek.ux * ek.seen + ewx) / (ek.seen + 1)
+                                    ek.uy = (ek.uy * ek.seen + ewy) / (ek.seen + 1)
+                                    ek.seen++
+                                }
+                            }
+                            if (shownE++ < 6) {
+                                log("  EMPTY c=" + e.cx + "," + e.cy + " box=" + e.x0 + "," + e.y0 + "," + e.w + "," + e.h +
+                                    " cells=" + e.cells + " rim=" + e.rim + " red=" + e.red + " world=" + (if (haveXy) r1(ewx) + "," + r1(ewy) else "?"))
+                            }
+                        }
+                    } catch (_: Throwable) {}
                     var shownR = 0
                     for (c in cands) {
                         if (c.why == "ok" || c.why == "drop" || c.red < 10) continue
@@ -385,6 +423,24 @@ object BerryScanFeature : Feature {
                     log("DROPBIND #" + dbi + " world=" + r1(d.ux) + "," + r1(d.uy) + " seen=" + d.seen + " bush=" + (if (best > 0) "#" + best + " dist=" + r1(Math.sqrt(bestD2)) else "none"))
                 }
                 log("DROPBIND total=" + knownDrop.size + " bound=" + dbBound + " free=" + (knownDrop.size - dbBound))
+                var ebi = 0
+                var ebBound = 0
+                for (d in knownEmpty) {
+                    ebi++
+                    var best = 0
+                    var bestD2 = DROP_BIND_R2
+                    var bi = 0
+                    for (sv in bl) {
+                        bi++
+                        val ddx = sv.x - d.ux
+                        val ddy = sv.y - d.uy
+                        val d2 = ddx * ddx + ddy * ddy
+                        if (d2 < bestD2) { bestD2 = d2; best = bi }
+                    }
+                    if (best > 0) ebBound++
+                    log("EMPTYBUSH #" + ebi + " world=" + r1(d.ux) + "," + r1(d.uy) + " seen=" + d.seen + " first_frame=" + d.first + " bush=" + (if (best > 0) "#" + best + " dist=" + r1(Math.sqrt(bestD2)) else "none"))
+                }
+                log("EMPTYBUSH total=" + knownEmpty.size + " inlist=" + ebBound + " free=" + (knownEmpty.size - ebBound))
                 log("BUSHLIST loaded=" + blLoaded + " merged=" + merged + " added=" + added + " removed=" + removed + " total=" + bl.size)
                 saveBushList(host, bl) { m -> log(m) }
             } catch (e: Throwable) {
@@ -604,6 +660,112 @@ object BerryScanFeature : Feature {
         } catch (e: Throwable) {
             log("bushlist_save_error " + e)
         }
+    }
+
+    // пустые кусты: связные пятна листвы (сетка 6 x 6 px, клетка «листва», если не меньше 3 из 9 точек), размер как у куста,
+    // почти без красного вокруг и с рыжим ободком снизу. Пятна, касающиеся края зоны поиска, пропускаются (обрезаны).
+    private fun findEmptyBushes(f: ScanFrame): List<Empt> {
+        val W = f.w
+        val H = f.h
+        val px = f.px
+        if (px.size < W * H) return emptyList()
+        val sc = W / REF_W
+        val sx0 = (0.10 * W).toInt()
+        val sx1 = (0.82 * W).toInt()
+        val sy0 = (0.12 * H).toInt()
+        val sy1 = (0.84 * H).toInt()
+        val jx0 = (0.160 * W - 0.16 * H).toInt()
+        val jx1 = (0.160 * W + 0.16 * H).toInt()
+        val jy0 = (0.730 * H - 0.16 * H).toInt()
+        val cs = 6
+        val gw = W / cs + 1
+        val gh = H / cs + 1
+        val cnt = IntArray(gw * gh)
+        var y = sy0
+        while (y < sy1) {
+            val row = y * W
+            val gy = (y / cs) * gw
+            var x = sx0
+            while (x < sx1) {
+                if (!(y >= jy0 && x >= jx0 && x <= jx1) && isFoliage(px[row + x])) cnt[gy + x / cs]++
+                x += 2
+            }
+            y += 2
+        }
+        val label = IntArray(gw * gh)
+        val stack = IntArray(gw * gh)
+        var nLab = 0
+        val out = ArrayList<Empt>()
+        for (start in cnt.indices) {
+            if (cnt[start] < 3 || label[start] != 0) continue
+            nLab++
+            var sp = 0
+            stack[sp++] = start
+            label[start] = nLab
+            var minX = gw
+            var maxX = 0
+            var minY = gh
+            var maxY = 0
+            var cells = 0
+            while (sp > 0) {
+                val cur = stack[--sp]
+                cells++
+                val cy = cur / gw
+                val cx = cur % gw
+                if (cx < minX) minX = cx
+                if (cx > maxX) maxX = cx
+                if (cy < minY) minY = cy
+                if (cy > maxY) maxY = cy
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        val ny = cy + dy
+                        val nx = cx + dx
+                        if (ny < 0 || ny >= gh || nx < 0 || nx >= gw) continue
+                        val ni = ny * gw + nx
+                        if (cnt[ni] >= 3 && label[ni] == 0) {
+                            label[ni] = nLab
+                            stack[sp++] = ni
+                        }
+                    }
+                }
+            }
+            val x0 = minX * cs
+            val x1 = (maxX + 1) * cs
+            val y0 = minY * cs
+            val y1 = (maxY + 1) * cs
+            val w = x1 - x0
+            val h = y1 - y0
+            if (w < EMPTY_MIN_W * sc || w > EMPTY_MAX_W * sc || h < EMPTY_MIN_H * sc || h > EMPTY_MAX_H * sc) continue
+            if (x0 <= sx0 + cs || x1 >= sx1 - cs || y0 <= sy0 + cs || y1 >= sy1 - cs) continue
+            var red = 0
+            var yy = maxOf(0, y0 - 6)
+            while (yy < minOf(H, y1 + 6)) {
+                var xx = maxOf(0, x0 - 6)
+                while (xx < minOf(W, x1 + 6)) {
+                    if (isRed(px[yy * W + xx])) red++
+                    xx += 2
+                }
+                yy += 2
+            }
+            if (red > EMPTY_MAX_RED) continue
+            var rim = 0
+            yy = maxOf(0, y1 - 12)
+            while (yy < minOf(H, y1 + 12)) {
+                var xx = x0
+                while (xx < x1) {
+                    val c = px[yy * W + xx]
+                    val r = (c shr 16) and 255
+                    val g = (c shr 8) and 255
+                    val b = c and 255
+                    if (r in 150..190 && g in 115..150 && b in 80..115) rim++
+                    xx += 2
+                }
+                yy += 2
+            }
+            if (rim < EMPTY_MIN_RIM) continue
+            out.add(Empt((x0 + x1) / 2, (y0 + y1) / 2, x0, y0, w, h, cells, rim, red))
+        }
+        return out
     }
 
     // доля листвы в окне (центр cx, cy; полуразмеры hw, hh), каждая вторая точка
