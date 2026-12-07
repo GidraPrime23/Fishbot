@@ -426,7 +426,8 @@ class RodSwap(
             nap(1500)                                   // дождаться, пока плашки исчезнут
             if (inventoryOpen()) { why = "уже открыт инвентарь"; soft = true; swaps.remove(t); return false }
             onState("открываю инвентарь")
-            tapFrac(acc, 0.900, 0.903)   // центр круга-рюкзака (красный «!» правее и выше)
+            tapFrac(acc, 0.957, 0.905)
+            if (!waitOpen(true, 2500)) { nap(300); tapFrac(acc, 0.900, 0.903) }   // p81: вторая раскладка HUD   // центр круга-рюкзака (красный «!» правее и выше)
             if (!waitOpen(true, 2500)) { why = "инвентарь не открылся"; soft = true; swaps.remove(t); return false }
             nap(500)
             val eqBefore = equippedRun()
