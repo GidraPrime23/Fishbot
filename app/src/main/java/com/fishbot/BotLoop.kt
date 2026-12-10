@@ -225,6 +225,31 @@ class BotLoop(
         }
     }
 
+    /** p90: уровень шкалы прогресса 0..100 по столбцу x; -1 = в этом столбце не шкала. */
+    private fun readProgress(px: IntArray, w: Int, h: Int, x: Int, sc: Double): Int {
+        val y0 = (462 * sc).toInt()
+        val y1 = minOf(h - 1, (983 * sc).toInt())
+        if (x < 0 || x >= w || y1 <= y0) return -1
+        var ok = 0
+        var top = -1
+        var cand = -1
+        for (y in y0..y1) {
+            val c = px[y * w + x]
+            val r = (c shr 16) and 255
+            val g = (c shr 8) and 255
+            val b = c and 255
+            val fill = (g >= 135 && g - r >= 50 && b < 120) || (r >= 160 && g in 105..215 && b < 90)
+            val hi = maxOf(r, g, b)
+            if (fill || hi < 80 || hi - minOf(r, g, b) < 20 || b < 20) ok++
+            if (fill && top < 0) {
+                if (cand >= 0 && y - cand <= 3) top = cand else cand = y
+            }
+        }
+        if (ok * 100 < (y1 - y0 + 1) * 85) return -1
+        if (top < 0) return 0
+        return (((985 * sc - top) * 100) / (525 * sc)).toInt().coerceIn(0, 100)
+    }
+
     // ------------------------------------------------------------ мини-игра
 
     private fun play(W: Int, sc: Double, bx: Int, by: Int, ctl: Pilot): Boolean {
@@ -253,6 +278,8 @@ class BotLoop(
         var sfAll = 0; var sfM = 0; var sfIn = 0; var sfBlind = 0; var sfPress = 0   // p84: счётчики для строки заброса
         var sfZMin = 99999; var sfZMax = -1
         var sfZPairs = 0; var sfZFast = 0; var zpT = 0L; var zpTop = 0   // p86: скорость зоны
+        var pgLast = -1; var pgMax = -1   // p90: уровень шкалы прогресса, %
+        val pgX = (z0[0] + z0[1]) / 2 + (63 * sc).toInt() - sx0
         var qHits = 0
         var lastQ = 0L
         try {
@@ -281,6 +308,10 @@ class BotLoop(
                 val zRaw = Vision.findZone(px, sw, h, sc)
                 val z = if (zRaw != null && (zRaw[2] < 430 * sc || zRaw[3] > 1010 * sc)) null else zRaw
                 if (z != null) { last = z; lastZoneT = t }
+                if (z != null) {   // p90: только чтение, на управление не влияет
+                    val pg = readProgress(px, sw, h, pgX, sc)
+                    if (pg >= 0) { pgLast = pg; if (pg > pgMax) pgMax = pg }
+                }
                 if (z != null) {   // p86: считаем долю кадров с быстрой зоной (> 500 px/с)
                     val dz = t - zpT
                     if (zpT > 0L && dz >= 1L && dz <= 500L) { sfZPairs++; if (Math.abs(z[2] - zpTop) * 1000.0 > 500.0 * sc * dz) sfZFast++ }
@@ -328,7 +359,7 @@ class BotLoop(
             val zfP = if (sfZPairs > 0) sfZFast * 100 / sfZPairs else -1
             lastBad = if (endWhy == "stopped" || endWhy == "rod_broken") "-" else if (endWhy == "phantom") "phantom" else if (endWhy == "timeout") "timeout" else if (inzP in 0..39) "zone_${inzP}pct" else if (zfP >= 30) "zfast_${zfP}pct" else ""   // p89
             FlightLog.save(acc, endWhy, "cast=${HoldPilot.casts},W=$W,sc=$sc,bx=$bx,by=$by,zw=$zw,sw=$sw,build=$FB_BUILD,patches=$FB_PATCHES,stopby=$sby,dur=$durMs,inz=$inzP,blind=$blP,edge=$edge,zfast=$zfP")
-            SessionLog.add(acc, "${System.currentTimeMillis()},$FB_BUILD,${HoldPilot.casts},$vr,$endWhy,$sby,$durMs,$inzP,$blP,$sfPress,${if (sfZMax < 0) -1 else sfZMin},$sfZMax,$zw,$sw,$edge,${if (endWhy == "phantom") 1 else 0},${if (rodBroken) 1 else 0},$zfP")
+            SessionLog.add(acc, "${System.currentTimeMillis()},$FB_BUILD,${HoldPilot.casts},$vr,$endWhy,$sby,$durMs,$inzP,$blP,$sfPress,${if (sfZMax < 0) -1 else sfZMin},$sfZMax,$zw,$sw,$edge,${if (endWhy == "phantom") 1 else 0},${if (rodBroken) 1 else 0},$zfP,$pgLast,$pgMax,${if (pgLast >= 90) "yes" else if (pgLast in 0..10) "no" else "unclear"}")
         }
         return rodBroken
     }
