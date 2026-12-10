@@ -130,11 +130,14 @@ class BotLoop(
 
             var bar = peekBar(W, sc)
             var bite = !bar && peekBite(W, H, sc, bx, by)
+            CycleLog.ev(now(), "LOOP", "bar=$bar bite=$bite misses=$misses")   // p87
 
             if (!bar && !bite) {
                 onState("заброс")
                 tapAt(acc, bx, by)
+                CycleLog.ev(now(), "CAST_TAP", "")   // p87
                 nap(900)
+                CycleLog.ev(now(), "CAST_NAP_DONE", "")   // p87
                 if (rod.brokenNow()) {
                     if (rod.swap(acc)) { softFails = 0; misses = 0; continue }
                     if (rod.soft && ++softFails < 3) { /* ложная тревога: ловим дальше */ }
@@ -142,11 +145,13 @@ class BotLoop(
                 }
                 onState("ожидание")
                 val t0 = now()
+                CycleLog.ev(now(), "WAIT_START", "timeout=${prefs.biteTimeoutSec}")   // p87
                 while (active && now() - t0 < prefs.biteTimeoutSec * 1000L) {
                     if (peekBite(W, H, sc, bx, by)) { bite = true; break }
                     nap(15)
                 }
                 if (!active) return
+                CycleLog.ev(now(), if (bite) "BITE_SEEN" else "WAIT_TIMEOUT", "waited=${now() - t0}")   // p87
                 if (!bite) {
                     if (rod.brokenNow()) {
                         if (rod.swap(acc)) { softFails = 0; misses = 0; continue }
@@ -156,6 +161,7 @@ class BotLoop(
                     misses++
                     if (misses >= prefs.maxMiss) { fail("Нет поклёвок $misses раз подряд"); return }
                     onState("нет поклёвки")
+                    CycleLog.ev(now(), "NO_BITE", "misses=$misses"); CycleLog.flush(acc)   // p87
                     continue
                 }
             }
@@ -166,6 +172,7 @@ class BotLoop(
                 onState("подсечка")
                 tapAt(acc, bx, by)
                 val t0 = now()
+                CycleLog.ev(now(), "HOOK_TAP", "")   // p87
                 var retried = false
                 while (active && now() - t0 < 3500) {
                     nap(40)
@@ -174,12 +181,15 @@ class BotLoop(
                         tapAt(acc, bx, by); retried = true
                     }
                 }
-                if (!bar) continue
+                CycleLog.ev(now(), if (bar) "BAR_SEEN" else "BAR_MISS", "after=${now() - t0}")   // p87
+                if (!bar) { CycleLog.flush(acc); continue }
             }
 
             if (bar && active) {
                 phantomAbort = false
+                CycleLog.ev(now(), "PLAY_START", "")   // p87
                 val rodHit = play(W, sc, bx, by, ctl)
+                CycleLog.ev(now(), "PLAY_END", "rodHit=$rodHit phantom=$phantomAbort")   // p87
                 if (phantomAbort) { onState("фантом зоны, ищу настоящую"); continue }
                 if (rodHit) {           // удочка сломалась во время мини-игры
                     if (rod.swap(acc)) { softFails = 0; misses = 0; continue }
@@ -188,7 +198,9 @@ class BotLoop(
                 }
                 onCatch()
                 onState("пауза после улова")
+                CycleLog.ev(now(), "PAUSE_START", ""); CycleLog.flush(acc)   // p87
                 nap(2500)
+                CycleLog.ev(now(), "PAUSE_END", "")   // p87
             }
         }
     }
