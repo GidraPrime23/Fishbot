@@ -19,11 +19,13 @@ class BotLoop(
         private set
     private var phantom: IntArray? = null   // p83: запомненный прямоугольник зоны-фантома {xl, xr, top, bottom}
     @Volatile private var phantomAbort = false
+    @Volatile private var stopBy = ""   // p84: кто остановил бота: user | fail | service
     private var zoneAbs: IntArray? = null   // {xl, xr, top, bottom} в координатах экрана
     private val rod = RodSwap(grab, onState) { active }
 
     fun start() {
         if (active) return
+        stopBy = ""
         active = true
         Thread {
             try {
@@ -36,13 +38,15 @@ class BotLoop(
         }.also { it.isDaemon = true }.start()
     }
 
-    fun stop() {
+    fun stop(by: String = "user") {
+        if (stopBy.isEmpty()) stopBy = by
         active = false
         BotAccessibilityService.instance?.setHold(false, 0f, 0f)
     }
 
     private fun fail(msg: String) {
         if (!active) return
+        if (stopBy.isEmpty()) stopBy = "fail"
         active = false
         BotAccessibilityService.instance?.setHold(false, 0f, 0f)
         onStop(msg)
@@ -208,6 +212,8 @@ class BotLoop(
         var endWhy = "stopped"
         var sT = -1L; var sTop = 0; var sBot = 0   // p83: детектор неподвижной зоны
         var rodBroken = false
+        var sfAll = 0; var sfM = 0; var sfIn = 0; var sfBlind = 0; var sfPress = 0   // p84: счётчики для строки заброса
+        var sfZMin = 99999; var sfZMax = -1
         var qHits = 0
         var lastQ = 0L
         try {
@@ -251,15 +257,18 @@ class BotLoop(
         val sent = hold && acc.pulse(bx.toFloat(), by.toFloat(), hms.toLong())
         val tSend = if (hold) now() - tStart else -1L
         if (sent) tp.pressed(t / 1000.0, hms)
+        sfAll++; sfM++; if (sent) sfPress++
+        val mi = m.toInt(); if (mi >= lz[2] && mi <= lz[3]) sfIn++
+        if (lz[2] < sfZMin) sfZMin = lz[2]; if (lz[2] > sfZMax) sfZMax = lz[2]
                         FlightLog.row("${t - tStart},${m.toInt()},${lz[2]},${lz[3]},${tp.v.toInt()},${tp.p.toInt()},$hms,${t - prevT},${trk.state},${trk.bands},$zk,${tp.up.toInt()},${tp.streakNow()},$tDec,$tSend,$vr,${if (fy.isNaN()) -1 else fy.toInt()},${fOff.toInt()},${aim.toInt()},${tp.vm.toInt()},${lz[3] - lz[2]},${tp.needLast.toInt()},${tp.dRaw},${lz.size}")
                     } else {
                         val hold = false
                         if (hold) acc.pulse(bx.toFloat(), by.toFloat())
-                        FlightLog.row("${t - tStart},NaN,${lz[2]},${lz[3]},0,0,${if (hold) 1 else 0},${t - prevT},${trk.state},${trk.bands},$zk,${tp.up.toInt()},${tp.streakNow()},-1,-1,$vr,-1,${fOff.toInt()},-1,${tp.vm.toInt()},${lz[3] - lz[2]},-1,0,${lz.size}")
+                        sfAll++; sfBlind++; FlightLog.row("${t - tStart},NaN,${lz[2]},${lz[3]},0,0,${if (hold) 1 else 0},${t - prevT},${trk.state},${trk.bands},$zk,${tp.up.toInt()},${tp.streakNow()},-1,-1,$vr,-1,${fOff.toInt()},-1,${tp.vm.toInt()},${lz[3] - lz[2]},-1,0,${lz.size}")
                     }
                 } else {
                     acc.setHold(false, bx.toFloat(), by.toFloat())
-                    FlightLog.row("${t - tStart},NOZONE,0,0,0,0,0,${t - prevT},9,,0,${tp.up.toInt()},${tp.streakNow()},-1,-1,$vr,-1,${fOff.toInt()},-1,0,0,-1,0,0")
+                    sfAll++; sfBlind++; FlightLog.row("${t - tStart},NOZONE,0,0,0,0,0,${t - prevT},9,,0,${tp.up.toInt()},${tp.streakNow()},-1,-1,$vr,-1,${fOff.toInt()},-1,0,0,-1,0,0")
                 }
                 prevT = t
                 if (t - lastOk > 800) { endWhy = "zone_lost"; break }
@@ -267,7 +276,13 @@ class BotLoop(
             }
         } finally {
             acc.setHold(false, bx.toFloat(), by.toFloat())
-            FlightLog.save(acc, endWhy, "cast=${HoldPilot.casts},W=$W,sc=$sc,bx=$bx,by=$by,zw=$zw,sw=$sw")
+            val durMs = now() - tStart
+            val sby = if (endWhy == "stopped") stopBy.ifEmpty { "?" } else ""
+            val inzP = if (sfM > 0) sfIn * 100 / sfM else -1
+            val blP = if (sfAll > 0) sfBlind * 100 / sfAll else -1
+            val edge = if (z0[1] >= W - 3) 1 else 0
+            FlightLog.save(acc, endWhy, "cast=${HoldPilot.casts},W=$W,sc=$sc,bx=$bx,by=$by,zw=$zw,sw=$sw,build=$FB_BUILD,patches=$FB_PATCHES,stopby=$sby,dur=$durMs,inz=$inzP,blind=$blP,edge=$edge")
+            SessionLog.add(acc, "${System.currentTimeMillis()},$FB_BUILD,${HoldPilot.casts},$vr,$endWhy,$sby,$durMs,$inzP,$blP,$sfPress,${if (sfZMax < 0) -1 else sfZMin},$sfZMax,$zw,$sw,$edge,${if (endWhy == "phantom") 1 else 0},${if (rodBroken) 1 else 0}")
         }
         return rodBroken
     }

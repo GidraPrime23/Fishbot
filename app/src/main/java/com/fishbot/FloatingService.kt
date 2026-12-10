@@ -94,7 +94,7 @@ class FloatingService : Service() {
     override fun onDestroy() {
         running = false
         try { BotAccessibilityService.instance?.setHold(false, 0f, 0f) } catch (_: Throwable) {}
-        try { loop?.stop() } catch (_: Throwable) {}
+        try { loop?.stop("service") } catch (_: Throwable) {}
         panelPassThrough = null
         try { root?.let { wm.removeView(it) } } catch (_: Exception) {}
         try { calibView?.let { wm.removeView(it) } } catch (_: Exception) {}
