@@ -220,6 +220,7 @@ class BotLoop(
         var rodBroken = false
         var sfAll = 0; var sfM = 0; var sfIn = 0; var sfBlind = 0; var sfPress = 0   // p84: счётчики для строки заброса
         var sfZMin = 99999; var sfZMax = -1
+        var sfZPairs = 0; var sfZFast = 0; var zpT = 0L; var zpTop = 0   // p86: скорость зоны
         var qHits = 0
         var lastQ = 0L
         try {
@@ -248,6 +249,11 @@ class BotLoop(
                 val zRaw = Vision.findZone(px, sw, h, sc)
                 val z = if (zRaw != null && (zRaw[2] < 430 * sc || zRaw[3] > 1010 * sc)) null else zRaw
                 if (z != null) { last = z; lastZoneT = t }
+                if (z != null) {   // p86: считаем долю кадров с быстрой зоной (> 500 px/с)
+                    val dz = t - zpT
+                    if (zpT > 0L && dz >= 1L && dz <= 500L) { sfZPairs++; if (Math.abs(z[2] - zpTop) * 1000.0 > 500.0 * sc * dz) sfZFast++ }
+                    zpT = t; zpTop = z[2]
+                }
                 if (z != null) {   // p83: настоящая зона двигается; неподвижна у края > 1 с (иначе > 5 с) = фантом
                     if (sT < 0 || Math.abs(z[2] - sTop) > 4 || Math.abs(z[3] - sBot) > 4) { sT = t; sTop = z[2]; sBot = z[3] }
                     else if (t - sT > (if (z0[1] >= W - 3) 1000L else 5000L)) { phantom = intArrayOf(z0[0] - 8, z0[1] + 8, z[2] - 12, z[3] + 12); phantomAbort = true; endWhy = "phantom"; break }
@@ -287,8 +293,9 @@ class BotLoop(
             val inzP = if (sfM > 0) sfIn * 100 / sfM else -1
             val blP = if (sfAll > 0) sfBlind * 100 / sfAll else -1
             val edge = if (z0[1] >= W - 3) 1 else 0
-            FlightLog.save(acc, endWhy, "cast=${HoldPilot.casts},W=$W,sc=$sc,bx=$bx,by=$by,zw=$zw,sw=$sw,build=$FB_BUILD,patches=$FB_PATCHES,stopby=$sby,dur=$durMs,inz=$inzP,blind=$blP,edge=$edge")
-            SessionLog.add(acc, "${System.currentTimeMillis()},$FB_BUILD,${HoldPilot.casts},$vr,$endWhy,$sby,$durMs,$inzP,$blP,$sfPress,${if (sfZMax < 0) -1 else sfZMin},$sfZMax,$zw,$sw,$edge,${if (endWhy == "phantom") 1 else 0},${if (rodBroken) 1 else 0}")
+            val zfP = if (sfZPairs > 0) sfZFast * 100 / sfZPairs else -1
+            FlightLog.save(acc, endWhy, "cast=${HoldPilot.casts},W=$W,sc=$sc,bx=$bx,by=$by,zw=$zw,sw=$sw,build=$FB_BUILD,patches=$FB_PATCHES,stopby=$sby,dur=$durMs,inz=$inzP,blind=$blP,edge=$edge,zfast=$zfP")
+            SessionLog.add(acc, "${System.currentTimeMillis()},$FB_BUILD,${HoldPilot.casts},$vr,$endWhy,$sby,$durMs,$inzP,$blP,$sfPress,${if (sfZMax < 0) -1 else sfZMin},$sfZMax,$zw,$sw,$edge,${if (endWhy == "phantom") 1 else 0},${if (rodBroken) 1 else 0},$zfP")
         }
         return rodBroken
     }

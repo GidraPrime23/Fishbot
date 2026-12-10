@@ -7,13 +7,13 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 
-const val FB_BUILD = "p85"
-const val FB_PATCHES = "p79+p80+p81+p83+p84+p85"
+const val FB_BUILD = "p86"
+const val FB_PATCHES = "p79+p80+p81+p83+p84+p85+p86"
 
 /** p84: одна строка на заброс в fishbot_session.csv (папка «Загрузки»). Пишет только при включённых логах; ошибки молча игнорируются. */
 object SessionLog {
     private const val NAME = "fishbot_session.csv"
-    private const val HEADER = "ts_ms,build,cast,var,end,stopby,dur_ms,inz_pct,blind_pct,presses,zTop_min,zTop_max,zw,sw,edge,phantom,rod_broken\n"
+    private const val HEADER = "ts_ms,build,cast,var,end,stopby,dur_ms,inz_pct,blind_pct,presses,zTop_min,zTop_max,zw,sw,edge,phantom,rod_broken,zfast_pct\n"
     private var uri: Uri? = null
 
     @Synchronized
