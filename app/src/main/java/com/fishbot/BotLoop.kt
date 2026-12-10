@@ -17,6 +17,8 @@ class BotLoop(
     @Volatile
     var active = false
         private set
+    private var phantom: IntArray? = null   // p83: запомненный прямоугольник зоны-фантома {xl, xr, top, bottom}
+    @Volatile private var phantomAbort = false
     private var zoneAbs: IntArray? = null   // {xl, xr, top, bottom} в координатах экрана
     private val rod = RodSwap(grab, onState) { active }
 
@@ -67,6 +69,16 @@ class BotLoop(
         val x0 = (W * 0.5).toInt()
         val w = img.width - x0
         val px = grab.region(img, x0, 0, w, img.height)
+        // p83: правые ~100 px кадра не ищем: там бывает зона-фантом (неподвижная, упирается в край экрана)
+        val cutX = maxOf(0, minOf(w, img.width - (100 * sc).toInt() - x0))
+        for (yy in 0 until img.height) { val b = yy * w; for (xx in cutX until w) { if (b + xx < px.size) px[b + xx] = 0 } }
+        val ph = phantom
+        if (ph != null) {   // p83: затираем найденный фантом, чтобы нашлась настоящая зона
+            for (yy in maxOf(0, ph[2])..minOf(img.height - 1, ph[3])) {
+                val b = yy * w
+                for (xx in maxOf(0, ph[0] - x0)..minOf(w - 1, ph[1] - x0)) { if (b + xx < px.size) px[b + xx] = 0 }
+            }
+        }
         val z = Vision.findZone(px, w, img.height, sc) ?: return false
         if (z[2] < 430 * sc || z[3] > 1010 * sc) return false
         zoneAbs = intArrayOf(z[0] + x0, z[1] + x0, z[2], z[3])
@@ -156,7 +168,10 @@ class BotLoop(
             }
 
             if (bar && active) {
-                if (play(W, sc, bx, by, ctl)) {           // удочка сломалась во время мини-игры
+                phantomAbort = false
+                val rodHit = play(W, sc, bx, by, ctl)
+                if (phantomAbort) { onState("фантом зоны, ищу настоящую"); continue }
+                if (rodHit) {           // удочка сломалась во время мини-игры
                     if (rod.swap(acc)) { softFails = 0; misses = 0; continue }
                     if (rod.soft && ++softFails < 3) { continue }
                     fail("Удочку не удалось одеть: ${rod.lastWhy}"); return
@@ -191,6 +206,7 @@ class BotLoop(
         val tStart = now()
         var prevT = tStart
         var endWhy = "stopped"
+        var sT = -1L; var sTop = 0; var sBot = 0   // p83: детектор неподвижной зоны
         var rodBroken = false
         var qHits = 0
         var lastQ = 0L
@@ -220,6 +236,10 @@ class BotLoop(
                 val zRaw = Vision.findZone(px, sw, h, sc)
                 val z = if (zRaw != null && (zRaw[2] < 430 * sc || zRaw[3] > 1010 * sc)) null else zRaw
                 if (z != null) { last = z; lastZoneT = t }
+                if (z != null) {   // p83: настоящая зона двигается; неподвижна у края > 1 с (иначе > 5 с) = фантом
+                    if (sT < 0 || Math.abs(z[2] - sTop) > 4 || Math.abs(z[3] - sBot) > 4) { sT = t; sTop = z[2]; sBot = z[3] }
+                    else if (t - sT > (if (z0[1] >= W - 3) 1000L else 5000L)) { phantom = intArrayOf(z0[0] - 8, z0[1] + 8, z[2] - 12, z[3] + 12); phantomAbort = true; endWhy = "phantom"; break }
+                }
                 val lz = last
                 if (lz != null && t - lastZoneT < 1000) {
                     val m = trk.find(px, sw, h, lz, sc, t, false)
