@@ -6,6 +6,7 @@ public final class Tracker {
     private double y = Double.NaN, tEst = 0, tGood = -1e9;
     private boolean curHold = false, prevHold = false, started = false;
     private double tChange = -1e9;
+    private double snapT = -1;
     public int state = 0;
     public String bands = "";
     private final double[] pc = new double[8], pa = new double[8];
@@ -15,7 +16,7 @@ public final class Tracker {
     public void reset() {
         y = Double.NaN; tEst = 0; tGood = -1e9;
         curHold = false; prevHold = false; started = false; tChange = -1e9;
-        state = 0; bands = ""; pn = 0;
+        state = 0; bands = ""; pn = 0; snapT = -1;
     }
 
     private static boolean yellow(int c) {
@@ -68,14 +69,14 @@ public final class Tracker {
 
         boolean haveRef = !Double.isNaN(y) && (t - tGood) < 1.5;
         if (!haveRef) {
-            if (nb == 0) { state = 0; y = Double.NaN; return Double.NaN; }
+            if (nb == 0) { state = 0; y = Double.NaN; snapT = -1; return Double.NaN; }
             double best = cs[0];
             for (int i = 1; i < nb; i++) {
                 if (!started) { if (cs[i] > best) best = cs[i]; }
                 else if (Math.abs(cs[i] - zc) < Math.abs(best - zc)) best = cs[i];
             }
             started = true;
-            y = best; tEst = t; tGood = t; state = 3;
+            y = best; tEst = t; tGood = t; state = 3; snapT = -1;
             return y;
         }
         double gate = Math.min(200, 30 + 150 * (t - tGood)) * sc;
@@ -86,14 +87,25 @@ public final class Tracker {
             double d = Math.abs(cs[i] - y);
             if (d <= gate && (bi < 0 || d < Math.abs(cs[bi] - y))) bi = i;
         }
-        if (bi >= 0) { y = cs[bi]; tGood = t; state = 1; return y; }
+        if (bi >= 0) { y = cs[bi]; tGood = t; state = 1; snapT = -1; return y; }
         for (int i = 0; i < nb; i++) {
             if (age[i] < 0.35) continue;
             boolean floor = !eff && cs[i] >= 940 * sc && y >= cs[i] - 3 * sc && cs[i] - y < gate + 3 * sc;
             boolean ceil = eff && cs[i] <= 660 * sc && y <= cs[i] + 3 * sc && y - cs[i] < gate + 3 * sc;
-            if (floor || ceil) { y = cs[i]; tGood = t; state = 4; return y; }
+            if (floor || ceil) {
+                int fi = -1;
+                for (int k = 0; k < nb; k++) {
+                    if (age[k] >= 0.35) continue;
+                    if (fi < 0 || Math.abs(cs[k] - zc) < Math.abs(cs[fi] - zc)) fi = k;
+                }
+                if (fi >= 0) {
+                    if (snapT < 0) snapT = t;
+                    if (t - snapT >= 0.3) { y = cs[fi]; tGood = t; state = 5; snapT = -1; return y; }
+                } else snapT = -1;
+                y = cs[i]; tGood = t; state = 4; return y;
+            }
         }
-        state = 2;
+        state = 2; snapT = -1;
         return y;
     }
 }

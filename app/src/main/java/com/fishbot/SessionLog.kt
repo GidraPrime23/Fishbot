@@ -7,8 +7,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 
-const val FB_BUILD = "p90"
-const val FB_PATCHES = "p79+p80+p81+p83+p84+p85+p86+p87+p88+p89+p90"
+const val FB_BUILD = "p91"
+const val FB_PATCHES = "p79+p80+p81+p83+p84+p85+p86+p87+p88+p89+p90+p91"
 
 /** p84: одна строка на заброс в fishbot_session.csv (папка «Загрузки»). Пишет только при включённых логах; ошибки молча игнорируются. */
 object SessionLog {
