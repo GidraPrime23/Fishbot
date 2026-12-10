@@ -21,6 +21,8 @@ class BotLoop(
     @Volatile private var phantomAbort = false
     @Volatile private var stopBy = ""   // p84: кто остановил бота: user | fail | service
     private var widthRejT = 0L   // p85: когда последний раз сообщали о зоне не той ширины
+    @Volatile private var lastBad = "-"   // p89: итог последней мини-игры: "" хороший, "-" не считать, иначе причина
+    private var badStreak = 0   // p89: плохих забросов подряд
     private var zoneAbs: IntArray? = null   // {xl, xr, top, bottom} в координатах экрана
     private val rod = RodSwap(grab, onState) { active }
 
@@ -45,12 +47,22 @@ class BotLoop(
         BotAccessibilityService.instance?.setHold(false, 0f, 0f)
     }
 
-    private fun fail(msg: String) {
+    private fun fail(msg0: String) {
         if (!active) return
+        val msg = if (msg0.contains("нет годной удочки")) "Запасных удочек не осталось" else msg0   // p89
         if (stopBy.isEmpty()) stopBy = "fail"
         active = false
         BotAccessibilityService.instance?.setHold(false, 0f, 0f)
+        CycleLog.ev(now(), "STOP", "by=$stopBy msg=$msg")   // p89
+        BotAccessibilityService.instance?.let { CycleLog.flush(it) }   // p89
         onStop(msg)
+    }
+
+    /** p89: сторож качества: бот встаёт на паузу, причина в fishbot_cycle.csv. */
+    private fun guardPause(why: String) {
+        CycleLog.ev(now(), "GUARD", why)
+        stopBy = "guard"
+        fail("Сторож качества: $why. Пауза")
     }
 
     private fun now() = SystemClock.elapsedRealtime()
@@ -115,6 +127,7 @@ class BotLoop(
     private fun loop() {
         var misses = 0
         var softFails = 0
+        badStreak = 0   // p89
         val ctl = Pilot()
         while (active) {
             val acc = BotAccessibilityService.instance
@@ -188,8 +201,15 @@ class BotLoop(
             if (bar && active) {
                 phantomAbort = false
                 CycleLog.ev(now(), "PLAY_START", "")   // p87
+                lastBad = "-"   // p89
                 val rodHit = play(W, sc, bx, by, ctl)
                 CycleLog.ev(now(), "PLAY_END", "rodHit=$rodHit phantom=$phantomAbort")   // p87
+                if (lastBad.isEmpty()) badStreak = 0   // p89: сторож качества
+                else if (lastBad != "-") {
+                    badStreak++
+                    CycleLog.ev(now(), "BAD_CAST", "reason=$lastBad streak=$badStreak")
+                    if (badStreak >= 3) { badStreak = 0; guardPause("3 плохих заброса подряд (последний: $lastBad)"); return }
+                }
                 if (phantomAbort) { onState("фантом зоны, ищу настоящую"); continue }
                 if (rodHit) {           // удочка сломалась во время мини-игры
                     if (rod.swap(acc)) { softFails = 0; misses = 0; continue }
@@ -306,6 +326,7 @@ class BotLoop(
             val blP = if (sfAll > 0) sfBlind * 100 / sfAll else -1
             val edge = if (z0[1] >= W - 3) 1 else 0
             val zfP = if (sfZPairs > 0) sfZFast * 100 / sfZPairs else -1
+            lastBad = if (endWhy == "stopped" || endWhy == "rod_broken") "-" else if (endWhy == "phantom") "phantom" else if (endWhy == "timeout") "timeout" else if (inzP in 0..39) "zone_${inzP}pct" else if (zfP >= 30) "zfast_${zfP}pct" else ""   // p89
             FlightLog.save(acc, endWhy, "cast=${HoldPilot.casts},W=$W,sc=$sc,bx=$bx,by=$by,zw=$zw,sw=$sw,build=$FB_BUILD,patches=$FB_PATCHES,stopby=$sby,dur=$durMs,inz=$inzP,blind=$blP,edge=$edge,zfast=$zfP")
             SessionLog.add(acc, "${System.currentTimeMillis()},$FB_BUILD,${HoldPilot.casts},$vr,$endWhy,$sby,$durMs,$inzP,$blP,$sfPress,${if (sfZMax < 0) -1 else sfZMin},$sfZMax,$zw,$sw,$edge,${if (endWhy == "phantom") 1 else 0},${if (rodBroken) 1 else 0},$zfP")
         }

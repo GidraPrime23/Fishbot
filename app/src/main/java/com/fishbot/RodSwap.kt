@@ -35,6 +35,10 @@ class RodSwap(
     @Volatile var lastWhy = ""
         private set
 
+    /** p89: сколько ещё удочек (кроме выбранной) нашли в рюкзаке при последнем поиске; -1 = ещё не искали. */
+    @Volatile var spare = -1
+        private set
+
     private fun now() = SystemClock.elapsedRealtime()
 
     private fun nap(ms: Long) {
@@ -110,7 +114,7 @@ class RodSwap(
             }
             y += 2
         }
-        lastRed = n; lastThr = 90 * sc * sc
+        lastRed = n; lastThr = 150 * sc * sc   // p88: было 90
         lastBox = if (n > 0) "$bx0-$bx1:$by0-$by1" else "-"
         lastWin = intArrayOf(x0, y0, cw, ch)
         return n >= lastThr
@@ -335,6 +339,7 @@ class RodSwap(
         val rows = doubleArrayOf(0.675, 0.852)
         var best: IntArray? = null
         var bestScore = 16f; var bestRun = 0
+        var goodN = 0   // p89
         for (ri in rows.indices) for (ci in cols.indices) {
             val cx = (cols[ci] * W).toInt(); val cy = (rows[ri] * H).toInt()
             val lx = cx - gx0; val ly = cy - gy0
@@ -343,8 +348,10 @@ class RodSwap(
             val f = icon(px, pw, ph, lx, ly - (0.0139 * H).toInt(), (0.0328 * W).toInt(), (0.059 * H).toInt())
             val sc = if (f != null) score(f) else 99f
             log("cell,$ri,$ci,bar=$run,score=${"%.1f".format(sc)},rgb=${barRgb(px, pw, ph, lx - (0.028 * W).toInt(), lx + (0.028 * W).toInt(), ly + (0.048 * H).toInt(), ly + (0.074 * H).toInt())}")
+            if (run >= 0.006 * W && sc < 16f) goodN++   // p89
             if (run >= 0.006 * W && sc < 16f && (run > bestRun || (run == bestRun && sc < bestScore))) { bestRun = run; bestScore = sc; best = intArrayOf(cx, cy) }
         }
+        spare = if (goodN > 0) goodN - 1 else 0   // p89
         return best
     }
 
@@ -430,8 +437,10 @@ class RodSwap(
             if (!waitOpen(true, 2500)) { nap(300); tapFrac(acc, 0.900, 0.903) }   // p81: вторая раскладка HUD   // центр круга-рюкзака (красный «!» правее и выше)
             if (!waitOpen(true, 2500)) { why = "инвентарь не открылся"; soft = true; swaps.remove(t); return false }
             nap(500)
-            val eqBefore = equippedRun()
+            var eqBefore = equippedRun()
             val wNow = grab.latest()?.width ?: 0
+            var eqTry = 1   // p88: до 7 проверок надетой удочки (полоска в слоте может дорисоваться не сразу)
+            while (eqTry < 7 && isActive() && !equippedGreen() && eqBefore < (0.006 * wNow).toInt()) { nap(150); eqBefore = equippedRun(); eqTry++ }
             if (equippedGreen() || (eqBefore > 0 && eqBefore >= (0.006 * wNow).toInt())) {   // в руках рабочая удочка (полоска любого цвета): тревога ложная
                 swaps.remove(t)
                 why = "ok (тревога ложная)"
@@ -442,7 +451,7 @@ class RodSwap(
             val rod = if (img != null) findGoodRod(img) else null
             if (rod == null) {
                 why = "нет годной удочки"
-                onState("нет годной удочки")
+                onState("нет годной удочки, запасных нет"); CycleLog.ev(now(), "ROD_SWAP", "no_good_rod")   // p89
                 closeInventory(acc)
                 return false
             }
@@ -476,7 +485,8 @@ class RodSwap(
             if (!closeInventory(acc)) { why = "инвентарь не закрылся"; return false }
             nap(600)
             why = "ok"
-            onState("успешно одета удочка"); nap(1500)
+            onState("успешно одета удочка, запасных: $spare"); CycleLog.ev(now(), "ROD_SWAP", "ok spare=$spare")   // p89
+            nap(1500)
             return true
         } finally {
             FloatingService.panelPassThrough?.invoke(false)
