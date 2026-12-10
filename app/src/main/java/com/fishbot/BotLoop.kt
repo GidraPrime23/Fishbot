@@ -20,6 +20,7 @@ class BotLoop(
     private var phantom: IntArray? = null   // p83: запомненный прямоугольник зоны-фантома {xl, xr, top, bottom}
     @Volatile private var phantomAbort = false
     @Volatile private var stopBy = ""   // p84: кто остановил бота: user | fail | service
+    private var widthRejT = 0L   // p85: когда последний раз сообщали о зоне не той ширины
     private var zoneAbs: IntArray? = null   // {xl, xr, top, bottom} в координатах экрана
     private val rod = RodSwap(grab, onState) { active }
 
@@ -85,6 +86,11 @@ class BotLoop(
         }
         val z = Vision.findZone(px, w, img.height, sc) ?: return false
         if (z[2] < 430 * sc || z[3] > 1010 * sc) return false
+        val zwid = (z[1] - z[0] + 1) / sc   // p85: настоящая зона 52-54 px, ложные 46, 60, 64, 66, 70
+        if (zwid < 49.0 || zwid > 57.0) {
+            if (now() - widthRejT > 3000) { widthRejT = now(); onState("зона нестандартной ширины: ${zwid.toInt()} px") }
+            return false
+        }
         zoneAbs = intArrayOf(z[0] + x0, z[1] + x0, z[2], z[3])
         return true
     }
