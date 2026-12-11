@@ -235,6 +235,40 @@ class RodSwap(
     }
 
     /** Открыто ли окно инвентаря: большая тёмная область по центру. */
+    /** p94: подпись раскладки HUD для лога ROD: размер кадра и по каждому из двух известных мест круга-рюкзака
+     *  (b1 = 0.957/0.905, b2 = 0.900/0.903) средний цвет R.G.B и размах яркости. Только чтение кадра. */
+    private fun hudSig(): String {
+        try {
+            val img = grab.latest() ?: return "hud,noframe"
+            val W = img.width; val H = img.height
+            val out = StringBuilder("hud,").append(W).append('x').append(H)
+            val fx = doubleArrayOf(0.957, 0.900)
+            val fy = doubleArrayOf(0.905, 0.903)
+            val r = maxOf(4, (0.02 * W).toInt())
+            for (i in 0 until 2) {
+                val x0 = maxOf(0, (fx[i] * W).toInt() - r)
+                val y0 = maxOf(0, (fy[i] * H).toInt() - r)
+                val w = minOf(2 * r, W - x0); val h = minOf(2 * r, H - y0)
+                out.append(",b").append(i + 1).append('=')
+                if (w <= 0 || h <= 0) { out.append("none"); continue }
+                val px = grab.region(img, x0, y0, w, h)
+                var n = 0; var sr = 0L; var sg = 0L; var sbl = 0L; var lo = 255; var hi = 0
+                for (c in px) {
+                    val cr = (c shr 16) and 255; val cg = (c shr 8) and 255; val cb = c and 255
+                    sr += cr; sg += cg; sbl += cb
+                    val v = maxOf(cr, maxOf(cg, cb))
+                    if (v < lo) lo = v
+                    if (v > hi) hi = v
+                    n++
+                }
+                if (n == 0) out.append("none") else out.append(sr / n).append('.').append(sg / n).append('.').append(sbl / n).append('/').append(hi - lo)
+            }
+            return out.toString()
+        } catch (e: Throwable) {
+            return "hud,err"
+        }
+    }
+
     private fun inventoryOpen(): Boolean {
         val img = grab.latest() ?: return false
         val W = img.width; val H = img.height
@@ -347,7 +381,7 @@ class RodSwap(
                 ly + (0.048 * H).toInt(), ly + (0.074 * H).toInt())
             val f = icon(px, pw, ph, lx, ly - (0.0139 * H).toInt(), (0.0328 * W).toInt(), (0.059 * H).toInt())
             val sc = if (f != null) score(f) else 99f
-            log("cell,$ri,$ci,bar=$run,score=${"%.1f".format(sc)},rgb=${barRgb(px, pw, ph, lx - (0.028 * W).toInt(), lx + (0.028 * W).toInt(), ly + (0.048 * H).toInt(), ly + (0.074 * H).toInt())}")
+            log("cell,$ri,$ci,bar=$run,score=${"%.1f".format(sc)},rgb=${barRgb(px, pw, ph, lx - (0.028 * W).toInt(), lx + (0.028 * W).toInt(), ly + (0.048 * H).toInt(), ly + (0.074 * H).toInt())},why=${if (run < 0.006 * W) "bar_short" else if (sc >= 16f) "score_high" else "ok"}")   // p93
             if (run >= 0.006 * W && sc < 16f) goodN++   // p89
             if (run >= 0.006 * W && sc < 16f && (run > bestRun || (run == bestRun && sc < bestScore))) { bestRun = run; bestScore = sc; best = intArrayOf(cx, cy) }
         }
@@ -432,10 +466,13 @@ class RodSwap(
             onState("удочка сломана")
             nap(1500)                                   // дождаться, пока плашки исчезнут
             if (inventoryOpen()) { why = "уже открыт инвентарь"; soft = true; swaps.remove(t); return false }
+            log(hudSig())   // p94: подпись раскладки HUD
+            var bag = 1   // p94: какая раскладка открыла инвентарь
             onState("открываю инвентарь")
             tapFrac(acc, 0.957, 0.905)
-            if (!waitOpen(true, 2500)) { nap(300); tapFrac(acc, 0.900, 0.903) }   // p81: вторая раскладка HUD   // центр круга-рюкзака (красный «!» правее и выше)
-            if (!waitOpen(true, 2500)) { why = "инвентарь не открылся"; soft = true; swaps.remove(t); return false }
+            if (!waitOpen(true, 2500)) { bag = 2; nap(300); tapFrac(acc, 0.900, 0.903) }   // p81: вторая раскладка HUD   // центр круга-рюкзака (красный «!» правее и выше)
+            if (!waitOpen(true, 2500)) { log("bag,layout=none"); why = "инвентарь не открылся"; soft = true; swaps.remove(t); return false }
+            log("bag,layout=$bag")   // p94
             nap(500)
             var eqBefore = equippedRun()
             val wNow = grab.latest()?.width ?: 0

@@ -14,7 +14,7 @@ object FlightLog {
     fun start(variant: String = "") {
         sb.setLength(0)
         tag = variant
-        sb.append("t_ms,marker,zTop,zBot,v,p,cmd,dt_ms,st,bands,zk,up,streak,grab_dec_ms,t_send_ms,var,fish_y,f_off,aim,vm,zh,need,d_raw,zsz\n")
+        sb.append("t_ms,marker,zTop,zBot,v,p,cmd,dt_ms,st,bands,zk,up,streak,grab_dec_ms,t_send_ms,var,fish_y,f_off,aim,vm,zh,need,d_raw,zsz,prog\n")
     }
 
     @Synchronized

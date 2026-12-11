@@ -279,6 +279,7 @@ class BotLoop(
         var sfZMin = 99999; var sfZMax = -1
         var sfZPairs = 0; var sfZFast = 0; var zpT = 0L; var zpTop = 0   // p86: скорость зоны
         var pgLast = -1; var pgMax = -1   // p90: уровень шкалы прогресса, %
+        var pgNow = -2   // p92: прогресс в текущем кадре для лога (-2 = зоны нет)
         val pgX = (z0[0] + z0[1]) / 2 + (63 * sc).toInt() - sx0
         var qHits = 0
         var lastQ = 0L
@@ -308,8 +309,10 @@ class BotLoop(
                 val zRaw = Vision.findZone(px, sw, h, sc)
                 val z = if (zRaw != null && (zRaw[2] < 430 * sc || zRaw[3] > 1010 * sc)) null else zRaw
                 if (z != null) { last = z; lastZoneT = t }
+                pgNow = -2   // p92
                 if (z != null) {   // p90: только чтение, на управление не влияет
                     val pg = readProgress(px, sw, h, pgX, sc)
+                    pgNow = pg   // p92
                     if (pg >= 0) { pgLast = pg; if (pg > pgMax) pgMax = pg }
                 }
                 if (z != null) {   // p86: считаем долю кадров с быстрой зоной (> 500 px/с)
@@ -335,15 +338,15 @@ class BotLoop(
         sfAll++; sfM++; if (sent) sfPress++
         val mi = m.toInt(); if (mi >= lz[2] && mi <= lz[3]) sfIn++
         if (lz[2] < sfZMin) sfZMin = lz[2]; if (lz[2] > sfZMax) sfZMax = lz[2]
-                        FlightLog.row("${t - tStart},${m.toInt()},${lz[2]},${lz[3]},${tp.v.toInt()},${tp.p.toInt()},$hms,${t - prevT},${trk.state},${trk.bands},$zk,${tp.up.toInt()},${tp.streakNow()},$tDec,$tSend,$vr,${if (fy.isNaN()) -1 else fy.toInt()},${fOff.toInt()},${aim.toInt()},${tp.vm.toInt()},${lz[3] - lz[2]},${tp.needLast.toInt()},${tp.dRaw},${lz.size}")
+                        FlightLog.row("${t - tStart},${m.toInt()},${lz[2]},${lz[3]},${tp.v.toInt()},${tp.p.toInt()},$hms,${t - prevT},${trk.state},${trk.bands},$zk,${tp.up.toInt()},${tp.streakNow()},$tDec,$tSend,$vr,${if (fy.isNaN()) -1 else fy.toInt()},${fOff.toInt()},${aim.toInt()},${tp.vm.toInt()},${lz[3] - lz[2]},${tp.needLast.toInt()},${tp.dRaw},${lz.size},$pgNow")
                     } else {
                         val hold = false
                         if (hold) acc.pulse(bx.toFloat(), by.toFloat())
-                        sfAll++; sfBlind++; FlightLog.row("${t - tStart},NaN,${lz[2]},${lz[3]},0,0,${if (hold) 1 else 0},${t - prevT},${trk.state},${trk.bands},$zk,${tp.up.toInt()},${tp.streakNow()},-1,-1,$vr,-1,${fOff.toInt()},-1,${tp.vm.toInt()},${lz[3] - lz[2]},-1,0,${lz.size}")
+                        sfAll++; sfBlind++; FlightLog.row("${t - tStart},NaN,${lz[2]},${lz[3]},0,0,${if (hold) 1 else 0},${t - prevT},${trk.state},${trk.bands},$zk,${tp.up.toInt()},${tp.streakNow()},-1,-1,$vr,-1,${fOff.toInt()},-1,${tp.vm.toInt()},${lz[3] - lz[2]},-1,0,${lz.size},$pgNow")
                     }
                 } else {
                     acc.setHold(false, bx.toFloat(), by.toFloat())
-                    sfAll++; sfBlind++; FlightLog.row("${t - tStart},NOZONE,0,0,0,0,0,${t - prevT},9,,0,${tp.up.toInt()},${tp.streakNow()},-1,-1,$vr,-1,${fOff.toInt()},-1,0,0,-1,0,0")
+                    sfAll++; sfBlind++; FlightLog.row("${t - tStart},NOZONE,0,0,0,0,0,${t - prevT},9,,0,${tp.up.toInt()},${tp.streakNow()},-1,-1,$vr,-1,${fOff.toInt()},-1,0,0,-1,0,0,$pgNow")
                 }
                 prevT = t
                 if (t - lastOk > 800) { endWhy = "zone_lost"; break }
