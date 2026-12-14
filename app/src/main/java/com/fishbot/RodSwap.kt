@@ -558,9 +558,11 @@ class RodSwap(
             }
             rowBest.add(best)
         }
-        if (rowBest.size < 5) return 0
+        // p95: нужное число строк зависит от высоты кадра: 5 при H=1220 (как было), 3 при H=720 (полоска там 4 строки)
+        val needRows = maxOf(2, Math.round(5.0 * grab.height / 1220.0).toInt())
+        if (rowBest.size < needRows) return 0
         rowBest.sortDescending()
-        return rowBest[4]
+        return rowBest[needRows - 1]
     }
 
     /** Средний цвет пикселей полоски (для лога), формат r|g|b. */
