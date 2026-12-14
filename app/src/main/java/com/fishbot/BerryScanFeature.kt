@@ -125,6 +125,10 @@ object BerryScanFeature : Feature {
         active = false
     }
 
+    // p96: доступ для BerryFarmFeature
+    fun xyAt(f: ScanFrame): IntArray? { val r = readXy(f); return if (r.ok) intArrayOf(r.x, r.y) else null }
+    fun bushPoints(host: FeatureHost): List<DoubleArray> = loadBushList(host).map { doubleArrayOf(it.x, it.y) }
+
     private fun r1(v: Double): String = (Math.round(v * 10.0) / 10.0).toString()
 
     private fun waitMs(ms: Long, myRun: Int): Boolean {

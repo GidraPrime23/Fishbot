@@ -45,4 +45,4 @@ object FishFeature : Feature {
 /** Кадр экрана для функций: ширина, высота, пиксели ARGB (w*h штук). */
 class ScanFrame(val w: Int, val h: Int, val px: IntArray)
 
-val ALL_FEATURES: List<Feature> = listOf(FishFeature, BerriesFeature, BerryScanFeature)
+val ALL_FEATURES: List<Feature> = listOf(FishFeature, BerriesFeature, BerryScanFeature, BerryFarmFeature)
