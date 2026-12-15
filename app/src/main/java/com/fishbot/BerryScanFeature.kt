@@ -130,6 +130,38 @@ object BerryScanFeature : Feature {
     fun xyWhy(f: ScanFrame): String = readXy(f).why
     fun bushPoints(host: FeatureHost): List<DoubleArray> = loadBushList(host).map { doubleArrayOf(it.x, it.y) }
 
+    // p98: сцена кадра (все найденные объекты с мировыми координатами) и сохранение кадра для BerryFarmFeature
+    class SceneItem(val kind: String, val wx: Double, val wy: Double, val info: String)
+
+    fun scene(f: ScanFrame, curX: Int, curY: Int, haveXy: Boolean): List<SceneItem> {
+        val out = ArrayList<SceneItem>()
+        val s = f.w / REF_W
+        for (c in findBushes(f)) {
+            val ux = (c.cx - CHAR_X * f.w) / (PX_PER_X * s)
+            val uy = -(c.cy - CHAR_Y * f.h) / (PX_PER_Y * s)
+            val kind = if (c.why == "ok") "BUSH" else if (c.why == "drop") "DROP" else "NO(" + c.why + ")"
+            val wx = if (haveXy) curX + ux else Double.NaN
+            val wy = if (haveXy) curY + uy else Double.NaN
+            out.add(SceneItem(kind, wx, wy, "c=" + c.cx + "," + c.cy + " box=" + c.x0 + "," + c.y0 + "," + c.w + "," + c.h +
+                " red=" + c.red + " green=" + c.greenPct + "% yel=" + c.yellow + " wht=" + c.white + " fol=" + c.fol + "% off_units=" + r1(ux) + "," + r1(uy)))
+        }
+        try {
+            for (e in findEmptyBushes(f)) {
+                val ux = (e.cx - CHAR_X * f.w) / (PX_PER_X * s)
+                val uy = -(e.cy - CHAR_Y * f.h) / (PX_PER_Y * s)
+                val wx = if (haveXy) curX + ux else Double.NaN
+                val wy = if (haveXy) curY + uy else Double.NaN
+                out.add(SceneItem("EMPTY", wx, wy, "c=" + e.cx + "," + e.cy + " box=" + e.x0 + "," + e.y0 + "," + e.w + "," + e.h +
+                    " cells=" + e.cells + " rim=" + e.rim + " red=" + e.red + " off_units=" + r1(ux) + "," + r1(uy)))
+            }
+        } catch (_: Throwable) {}
+        return out
+    }
+
+    fun dumpFrame(host: FeatureHost, f: ScanFrame, fi: Int, stamp: Long, log: (String) -> Unit) {
+        saveFrame(host, f, findBushes(f), fi, stamp, log)
+    }
+
     private fun r1(v: Double): String = (Math.round(v * 10.0) / 10.0).toString()
 
     private fun waitMs(ms: Long, myRun: Int): Boolean {
