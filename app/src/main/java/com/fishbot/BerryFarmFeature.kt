@@ -6,8 +6,8 @@ import android.os.SystemClock
 import android.provider.MediaStore
 
 /**
- * Ягоды, p99: дойти до ближайшего куста, наступить на него, найти упавшие ягоды (красные пятна рядом, без значка клана над головой) и наступить на них.
- * При зависании ходьбы: отпустить джойстик на 0,7 с и нажать снова, подробный лог жестов (строки «  J …»), кадры stall/stuck.
+ * Ягоды, p100: обход до 3 ближайших кустов; на каждом: если куст пустой, пропустить; иначе наступить, найти упавшие ягоды (красные пятна рядом, без значка клана над головой), наступить на них, проверить, что они пропали.
+ * Ходьба: при зависании быстрый kick (отпустить джойстик и нажать снова), при потере X/Y ближе 25 клеток идти вслепую по расчёту времени, кадры stall/stuck/noxy, лог жестов («  J …»).
  * Лог fishbot_farm_<stamp>.txt и кадры fishbot_scan_<stamp>_fN.png (+ _fN_xy.png) в «Загрузках».
  */
 object BerryFarmFeature : Feature {
@@ -150,6 +150,7 @@ object BerryFarmFeature : Feature {
         var ticks = 0
         var stallDumped = false
         var stuckDumped = false
+        var noxyDumped = false
 
         fun log(s: String) { synchronized(sb) { sb.append(SystemClock.elapsedRealtime() - t0).append(' ').append(s).append('\n') } }
 
@@ -248,8 +249,10 @@ object BerryFarmFeature : Feature {
                 val now = SystemClock.elapsedRealtime()
                 if (!ok) {
                     miss++
-                    val blind = !first && lastDist > 25.0 && now - seenT < 4000L
+                    val blindMs = if (lastDist > 25.0) 4000L else Math.max(0L, ((lastDist - 2.0) / 5.5 * 1000.0).toLong())
+                    val blind = !first && now - seenT < blindMs
                     log(tag + " xy=? " + miss + " " + failWhy + (if (blind) " blind" else ""))
+                    if (miss == 12 && !noxyDumped) { noxyDumped = true; dump("noxy") }
                     if (blind) {
                         acc.joyMove(ax, ay, lastEx, lastEy, 2, 1200L)
                     } else if (!released) {
@@ -286,7 +289,7 @@ object BerryFarmFeature : Feature {
                             joyLogOn(false)
                             log(tag + " progress resumed dist=" + r1(dist))
                         }
-                    } else if (now - winT > 1500L) {
+                    } else if (now - winT > (if (!kicked && now - tStart > 2500L) 900L else 1500L)) {
                         if (!kicked) {
                             kicked = true
                             log(tag + " xy=" + curX + "," + curY + " dist=" + r1(dist) + " STALL kick")
@@ -408,12 +411,82 @@ object BerryFarmFeature : Feature {
         }
     }
 
+    /** Визит одного куста: пустой пропускаем; иначе наступаем, ищем упавшие ягоды, наступаем на них, проверяем что исчезли. */
+    private fun collect(r: Run, tx: Double, ty: Double): String {
+        val acc = r.acc
+        Thread.sleep(400)
+        r.tick()
+        val items0 = r.scene("arrive")
+        var emptyNear = false
+        var fullNear = false
+        for (si in items0) {
+            val d = Math.hypot(si.wx - tx, si.wy - ty)
+            if (si.kind == "EMPTY" && d < 2.2) emptyNear = true
+            if (si.kind == "BUSH" && d < 2.5) fullNear = true
+        }
+        r.log("ARRIVE_STATE empty=" + emptyNear + " full=" + fullNear)
+        r.dump("arrive")
+        if (emptyNear && !fullNear) return "empty"
+        val cx = Math.round(tx).toInt()
+        val cy = Math.round(ty).toInt()
+        val st = r.stepOn(cx, cy, 8000L, "step")
+        r.log("STEP_RESULT " + st + " cell=" + cx + "," + cy + " " + acc.joyStats())
+        val tObs = SystemClock.elapsedRealtime()
+        var dumped = false
+        var pile: Pile? = null
+        var seenN = 0
+        while (r.alive() && SystemClock.elapsedRealtime() - tObs < 5000L && pile == null) {
+            r.tick()
+            val f = r.frame
+            if (f != null) {
+                val ps = findPiles(f, SystemClock.elapsedRealtime() - tObs < 600L)
+                if (ps.isNotEmpty()) {
+                    seenN++
+                    val q = ps[0]
+                    r.log("obs pile ux=" + r.r1(q.ux) + " uy=" + r.r1(q.uy) + " red=" + q.red + " box=" + q.bw + "x" + q.bh + " n=" + ps.size + " seen=" + seenN)
+                    if (seenN >= 2) pile = q
+                } else {
+                    seenN = 0
+                }
+            }
+            r.scene("after")
+            if (pile != null) break
+            if (!dumped && SystemClock.elapsedRealtime() - tObs >= 1000L) {
+                dumped = true
+                r.dump("after_1000")
+            } else {
+                Thread.sleep(150)
+            }
+        }
+        val q0 = pile ?: return "no_pile"
+        r.log("PILE_FOUND ux=" + r.r1(q0.ux) + " uy=" + r.r1(q0.uy) + " red=" + q0.red + " ms=" + (SystemClock.elapsedRealtime() - tObs))
+        r.dump("pile")
+        val pr = r.pickPile("pick", 8000L)
+        r.log("PICK_RESULT " + pr + " " + acc.joyStats())
+        Thread.sleep(300)
+        r.tick()
+        r.scene("picked_a")
+        r.dump("picked_a")
+        Thread.sleep(1200)
+        r.sendDir(0.0, -1.0, 250L)
+        Thread.sleep(800)
+        acc.joyRelease()
+        Thread.sleep(300)
+        r.tick()
+        val f3 = r.frame
+        var left = -1
+        if (f3 != null) left = findPiles(f3, false).size
+        r.log("PICK_AFTER piles_left=" + left)
+        if (left == 0) return "collected"
+        return if (left < 0) "picked_unknown" else "pile_left"
+    }
+
     private fun session(host: FeatureHost, acc: BotAccessibilityService, my: Int, w: Int, h: Int) {
         val r = Run(host, acc, w, h) { runId == my }
         var why = "disabled"
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p99 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p100 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -421,93 +494,41 @@ object BerryFarmFeature : Feature {
             for (i in bushes.indices) r.log("  #" + (i + 1) + " " + r.r1(bushes[i][0]) + "," + r.r1(bushes[i][1]))
             if (bushes.isEmpty()) { why = "no_bushes"; return }
             acc.joyReset()
-            var tries = 0
-            while (runId == my && !r.tick() && tries < 50) {
-                tries++
-                r.log("start xy=? " + r.failWhy)
-                Thread.sleep(200)
-            }
-            if (runId != my) return
-            if (!r.haveXy) { why = "no_xy_at_start"; return }
-            var bd = 1e9
-            var bi = 0
-            for (i in bushes.indices) {
-                val d = Math.hypot(bushes[i][0] - r.curX, bushes[i][1] - r.curY)
-                if (d < bd) { bd = d; bi = i }
-            }
-            val tx = bushes[bi][0]
-            val ty = bushes[bi][1]
-            r.log("TARGET #" + (bi + 1) + " " + r.r1(tx) + "," + r.r1(ty) + " from=" + r.curX + "," + r.curY + " dist=" + r.r1(bd))
-            host.toast("Иду к кусту #" + (bi + 1) + ", расстояние " + bd.toInt())
-            r.scene("start")
-            val limit = Math.min(120000L, (bd / 6.0 * 2000.0).toLong() + 20000L)
-            val res = r.goTo(tx, ty, 1.2, limit, "walk")
-            r.joyLogOn(false)
-            r.log("WALK_RESULT " + res + " " + acc.joyStats())
-            if (res != "arrived") { why = "walk_" + res; return }
-            Thread.sleep(500)
-            r.tick()
-            r.scene("arrive")
-            r.dump("arrive")
-            val cx = Math.round(tx).toInt()
-            val cy = Math.round(ty).toInt()
-            val st = r.stepOn(cx, cy, 8000L, "step")
-            r.log("STEP_RESULT " + st + " cell=" + cx + "," + cy + " " + acc.joyStats())
-            val tObs = SystemClock.elapsedRealtime()
-            val marks = longArrayOf(300L, 1000L, 2000L, 4000L)
-            var mi = 0
-            var pile: Pile? = null
-            var seenN = 0
-            while (runId == my && SystemClock.elapsedRealtime() - tObs < 6000L && pile == null) {
-                r.tick()
-                val f = r.frame
-                if (f != null) {
-                    val ps = findPiles(f, SystemClock.elapsedRealtime() - tObs < 600L)
-                    if (ps.isNotEmpty()) {
-                        seenN++
-                        val q = ps[0]
-                        r.log("obs pile ux=" + r.r1(q.ux) + " uy=" + r.r1(q.uy) + " red=" + q.red + " box=" + q.bw + "x" + q.bh + " n=" + ps.size + " seen=" + seenN)
-                        if (seenN >= 2) pile = q
-                    } else {
-                        seenN = 0
-                    }
+            val visited = BooleanArray(bushes.size)
+            var visits = 0
+            while (runId == my && visits < 3) {
+                var tries = 0
+                while (runId == my && !r.tick() && tries < 50) {
+                    tries++
+                    r.log("start xy=? " + r.failWhy)
+                    Thread.sleep(200)
                 }
-                r.scene("after")
-                if (pile != null) break
-                if (mi < marks.size && SystemClock.elapsedRealtime() - tObs >= marks[mi]) {
-                    r.dump("after_" + marks[mi])
-                    mi++
-                } else {
-                    Thread.sleep(150)
+                if (runId != my) return
+                if (!r.haveXy) { why = if (visits == 0) "no_xy_at_start" else "no_xy_between"; return }
+                var bd = 1e9
+                var bi = -1
+                for (i in bushes.indices) {
+                    if (visited[i]) continue
+                    val d = Math.hypot(bushes[i][0] - r.curX, bushes[i][1] - r.curY)
+                    if (d < bd) { bd = d; bi = i }
                 }
+                if (bi < 0) { r.log("NO_MORE_BUSHES"); break }
+                visited[bi] = true
+                val tx = bushes[bi][0]
+                val ty = bushes[bi][1]
+                r.log("TARGET #" + (bi + 1) + " " + r.r1(tx) + "," + r.r1(ty) + " from=" + r.curX + "," + r.curY + " dist=" + r.r1(bd) + " visit=" + (visits + 1))
+                host.toast("Куст #" + (bi + 1) + ", расстояние " + bd.toInt())
+                r.scene("start")
+                val limit = Math.min(120000L, (bd / 6.0 * 2000.0).toLong() + 20000L)
+                val res = r.goTo(tx, ty, 1.2, limit, "walk")
+                r.joyLogOn(false)
+                r.log("WALK_RESULT " + res + " " + acc.joyStats())
+                if (res != "arrived") { why = "walk_" + res; return }
+                val cr = collect(r, tx, ty)
+                visits++
+                r.log("VISIT n=" + visits + " bush=#" + (bi + 1) + " world=" + r.r1(tx) + "," + r.r1(ty) + " result=" + cr + " ticks=" + r.ticks + " pngs=" + r.pngN + " ms=" + (SystemClock.elapsedRealtime() - r.t0))
             }
-            val q0 = pile
-            if (q0 != null) {
-                r.log("PILE_FOUND ux=" + r.r1(q0.ux) + " uy=" + r.r1(q0.uy) + " red=" + q0.red + " ms=" + (SystemClock.elapsedRealtime() - tObs))
-                r.dump("pile")
-                val pr = r.pickPile("pick", 8000L)
-                r.log("PICK_RESULT " + pr + " " + acc.joyStats())
-                Thread.sleep(300)
-                r.tick()
-                r.scene("picked_a")
-                r.dump("picked_a")
-                Thread.sleep(1500)
-                r.tick()
-                val f3 = r.frame
-                var left = -1
-                if (f3 != null) left = findPiles(f3, false).size
-                r.log("PICK_AFTER piles_left=" + left)
-                r.scene("picked_b")
-                r.dump("picked_b")
-            } else {
-                r.log("PILE_NOT_FOUND")
-            }
-            Thread.sleep(1000)
-            r.tick()
-            r.scene("final")
-            r.dump("final")
-            r.log("VISIT bush=#" + (bi + 1) + " world=" + r.r1(tx) + "," + r.r1(ty) + " ticks=" + r.ticks + " pngs=" + r.pngN + " ms=" + (SystemClock.elapsedRealtime() - r.t0))
-            why = "done"
+            if (runId == my) why = "done"
         } catch (e: Throwable) {
             why = "error"
             r.log("ERROR " + e)
