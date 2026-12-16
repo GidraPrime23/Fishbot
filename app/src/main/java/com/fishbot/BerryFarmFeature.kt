@@ -6,7 +6,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 
 /**
- * Ягоды, p101 (красное при приходе, все кучи, короткие толчки, подробные логи). Основа p100: обход до 3 ближайших кустов; на каждом: если куст пустой, пропустить; иначе наступить, найти упавшие ягоды (красные пятна рядом, без значка клана над головой), наступить на них, проверить, что они пропали.
+ * Ягоды, p102 (без пауз на кадры, проверка с двух позиций; красное при приходе, все кучи, короткие толчки, подробные логи). Основа p100: обход до 3 ближайших кустов; на каждом: если куст пустой, пропустить; иначе наступить, найти упавшие ягоды (красные пятна рядом, без значка клана над головой), наступить на них, проверить, что они пропали.
  * Ходьба: при зависании быстрый kick (отпустить джойстик и нажать снова), при потере X/Y ближе 25 клеток идти вслепую по расчёту времени, кадры stall/stuck/noxy, лог жестов («  J …»).
  * Лог fishbot_farm_<stamp>.txt и кадры fishbot_scan_<stamp>_fN.png (+ _fN_xy.png) в «Загрузках».
  */
@@ -406,7 +406,7 @@ object BerryFarmFeature : Feature {
                     if (l != null && Math.hypot(l.ux, l.uy) < 1.3) { res = "reached"; break }
                     lost++
                     log(tag + " pile=none " + lost)
-                    if (lost >= 4) { res = "gone"; break }
+                    if (lost >= 3) { res = "gone"; break }
                     Thread.sleep(150)
                     continue
                 }
@@ -477,7 +477,6 @@ object BerryFarmFeature : Feature {
     /** Визит куста: красное рядом подбираем сразу; пустой только если красного нет и виден EMPTY; иначе наступаем. До 3 куч. */
     private fun collect(r: Run, tx: Double, ty: Double): String {
         val acc = r.acc
-        Thread.sleep(400)
         r.tick()
         val items0 = r.scene("arrive")
         var emptyD = 1e9
@@ -492,9 +491,16 @@ object BerryFarmFeature : Feature {
         r.logSpots("ARRIVE", red, tx, ty)
         val emptyNear = emptyD < 2.2
         val fullNear = fullD < 2.5
+        // пустой на вид куст: ягоды могли ещё не упасть, смотрим повторно перед пропуском
+        if (red.isEmpty() && emptyNear && !fullNear) {
+            Thread.sleep(600)
+            r.tick()
+            f0 = r.frame
+            red = if (f0 != null) r.nearPiles(f0, false, tx, ty) else emptyList<Pile>()
+            r.logSpots("ARRIVE_RECHECK", red, tx, ty)
+        }
         val choice = if (red.isNotEmpty()) "pick_red" else if (emptyNear && !fullNear) "skip_empty" else "step"
         r.log("DECIDE " + choice + " empty_d=" + (if (emptyD < 1e8) r.r1(emptyD) else "none") + " bush_d=" + (if (fullD < 1e8) r.r1(fullD) else "none") + " red=" + red.size)
-        r.dump("arrive")
         if (choice == "skip_empty") return "empty"
         if (choice == "step") {
             val cx = Math.round(tx).toInt()
@@ -521,31 +527,36 @@ object BerryFarmFeature : Feature {
         var left = -1
         var round = 0
         val p0 = SystemClock.elapsedRealtime()
-        while (r.alive() && round < 3) {
+        fun look(tag: String): Int {
+            r.tick()
+            val f = r.frame ?: return -1
+            val ps = r.nearPiles(f, false, tx, ty)
+            r.logSpots(tag, ps, tx, ty)
+            return ps.size
+        }
+        fun shift(dx: Double, dy: Double) {
+            r.sendDir(dx, dy, 250L)
+            Thread.sleep(600)
+            acc.joyRelease()
+            Thread.sleep(200)
+        }
+        while (r.alive() && round < 4) {
             round++
-            r.dump("pile")
             r.joyLogOn(true)
             val pr = r.pickPile("pick" + round, 8000L, tx, ty)
             r.joyLogOn(false)
             r.log("PICK_RESULT round=" + round + " " + pr + " " + acc.joyStats())
-            Thread.sleep(1200)
-            r.sendDir(0.0, -1.0, 250L)
-            Thread.sleep(800)
             acc.joyRelease()
             Thread.sleep(300)
-            r.tick()
-            f0 = r.frame
-            left = -1
-            if (f0 != null) {
-                red = r.nearPiles(f0, false, tx, ty)
-                left = red.size
-                r.logSpots("LEFT", red, tx, ty)
-            }
+            left = look("LEFT")
+            // красного не видно: проверяем ещё с двух позиций (под телом и значком клана не видно)
+            if (left == 0) { shift(0.0, -1.0); left = look("CHECK_DOWN") }
+            if (left == 0) { shift(1.0, 0.0); left = look("CHECK_SIDE") }
             r.log("PICK_AFTER round=" + round + " piles_left=" + left)
             if (left == 0) { r.picked++; break }
         }
         r.pickMs += SystemClock.elapsedRealtime() - p0
-        if (left == 0) return "collected"
+        if (left == 0) { r.dump("final"); return "collected" }
         r.dump("pile_left")
         return if (left < 0) "picked_unknown" else "pile_left"
     }
@@ -556,7 +567,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p101 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p102 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
