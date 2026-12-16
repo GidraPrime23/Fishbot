@@ -6,7 +6,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 
 /**
- * Ягоды, p102 (без пауз на кадры, проверка с двух позиций; красное при приходе, все кучи, короткие толчки, подробные логи). Основа p100: обход до 3 ближайших кустов; на каждом: если куст пустой, пропустить; иначе наступить, найти упавшие ягоды (красные пятна рядом, без значка клана над головой), наступить на них, проверить, что они пропали.
+ * Ягоды, p103 (кувырок при ходьбе, ягоды под ником, короткий толчок после проскока, пустой куст на подходе не топчем; p102: без пауз на кадры, проверка с двух позиций; красное при приходе, все кучи, короткие толчки, подробные логи). Основа p100: обход до 3 ближайших кустов; на каждом: если куст пустой, пропустить; иначе наступить, найти упавшие ягоды (красные пятна рядом, без значка клана над головой), наступить на них, проверить, что они пропали.
  * Ходьба: при зависании быстрый kick (отпустить джойстик и нажать снова), при потере X/Y ближе 25 клеток идти вслепую по расчёту времени, кадры stall/stuck/noxy, лог жестов («  J …»).
  * Лог fishbot_farm_<stamp>.txt и кадры fishbot_scan_<stamp>_fN.png (+ _fN_xy.png) в «Загрузках».
  */
@@ -18,6 +18,11 @@ object BerryFarmFeature : Feature {
 
     @Volatile private var runId = 0
     private val DETOUR = doubleArrayOf(45.0, -45.0, 90.0, -90.0, 135.0, -135.0)
+    /** Красного в зоне ника заметно больше обычного (без ягод около 105, с ягодами 200–380). */
+    private const val LABEL_RED_THR = 150
+    /** Кувырок только когда до цели дальше этого (в клетках), перезарядка около 1,5 с. */
+    private const val ROLL_MIN_DIST = 8.0
+    private const val ROLL_GAP_MS = 1600L
 
     override fun onEnable(host: FeatureHost) {
         host.stopWork()
@@ -46,6 +51,35 @@ object BerryFarmFeature : Feature {
         if (sx >= -16.0 && sx <= 24.0 && sy >= -55.0 && sy <= 45.0) return true
         if (exBush && sx >= -8.0 && sx <= 80.0 && sy >= -35.0 && sy <= 40.0) return true
         return false
+    }
+
+    /** Красные точки в зоне значка клана и ника над головой (ягоды могут лежать под ником). -1 если кадра нет. */
+    private fun labelRed(f: ScanFrame): Int {
+        val w = f.w
+        val h = f.h
+        val px = f.px
+        if (px.size < w * h) return -1
+        val s = w / 2712.0
+        val cxp = (0.500 * w).toInt()
+        val cyp = (0.501 * h).toInt()
+        val xa = Math.max(0, cxp + (-108.0 * s).toInt())
+        val xb = Math.min(w - 1, cxp + (-44.0 * s).toInt())
+        val ya = Math.max(0, cyp + (-118.0 * s).toInt())
+        val yb = Math.min(h - 1, cyp + (-28.0 * s).toInt())
+        var n = 0
+        for (y in ya..yb) {
+            val row = y * w
+            for (x in xa..xb) {
+                val p = px[row + x]
+                val r = (p shr 16) and 255
+                if (r < 160) continue
+                val g = (p shr 8) and 255
+                val b = p and 255
+                if (g * 100 > 62 * r || b * 100 > 62 * r) continue
+                n++
+            }
+        }
+        return n
     }
 
     /** Красные пятна в окне ±4.5 x ±3.0 клетки вокруг персонажа, по ближайшему к нему первым. */
@@ -164,6 +198,13 @@ object BerryFarmFeature : Feature {
         var stepMs = 0L
         var pickMs = 0L
         var logUri: android.net.Uri? = null
+        var approach = ""
+        var lastRollT = 0L
+        var rolls = 0
+        var overshoots = 0
+        var labelHits = 0
+        val rollX = 0.956f * w
+        val rollY = 0.610f * h
 
         fun log(s: String) { synchronized(sb) { sb.append(SystemClock.elapsedRealtime() - t0).append(' ').append(s).append('\n') } }
 
@@ -181,7 +222,7 @@ object BerryFarmFeature : Feature {
             }
             val now = SystemClock.elapsedRealtime()
             if (p != null && lastT != 0L) {
-                val mx = 8.0 * (now - lastT) / 1000.0 + 4.0
+                val mx = 8.0 * (now - lastT) / 1000.0 + 4.0 + (if (now - lastRollT < 1500L) 8.0 else 0.0)
                 if (Math.hypot((p[0] - lastX).toDouble(), (p[1] - lastY).toDouble()) > mx && jumps < 3) {
                     log("jump " + p[0] + "," + p[1] + " last=" + lastX + "," + lastY)
                     jumps++
@@ -347,13 +388,31 @@ object BerryFarmFeature : Feature {
                 }
                 log(tag + " xy=" + curX + "," + curY + " dist=" + r1(dist) + " dir=" + r1(dx) + "," + r1(dy) + (if (inDetour) " det=" + detourAng.toInt() else ""))
                 n++
-                if (n % 4 == 1) scene(tag)
+                if (n % 4 == 1) {
+                    val its = scene(tag)
+                    var eD = 1e9
+                    var fD = 1e9
+                    for (si in its) {
+                        val dd = Math.hypot(si.wx - tx, si.wy - ty)
+                        if (si.kind == "EMPTY" && dd < eD) eD = dd
+                        if (si.kind == "BUSH" && dd < fD) fD = dd
+                    }
+                    val oldAp = approach
+                    if (fD < 2.5) approach = "full" else if (eD < 2.2) approach = "empty"
+                    if (approach != oldAp) log(tag + " APPROACH " + approach + " empty_d=" + (if (eD < 1e8) r1(eD) else "none") + " bush_d=" + (if (fD < 1e8) r1(fD) else "none"))
+                }
                 if (now - tStart > maxMs) { acc.joyRelease(); return "timeout" }
                 val a = Math.toRadians(if (inDetour) detourAng else 0.0)
                 val rx = dx * Math.cos(a) - dy * Math.sin(a)
                 val ry = dx * Math.sin(a) + dy * Math.cos(a)
                 if (dist > 4.0) {
                     sendDir(rx, ry, 1200L)
+                    if (dist > ROLL_MIN_DIST && !inDetour && !kicked && now - lastRollT >= ROLL_GAP_MS) {
+                        lastRollT = now
+                        rolls++
+                        log(tag + " ROLL #" + rolls + " xy=" + curX + "," + curY + " dist=" + r1(dist))
+                        acc.joyRoll(rollX, rollY)
+                    }
                     Thread.sleep(250)
                 } else {
                     sendDir(rx, ry, 200L)
@@ -362,6 +421,16 @@ object BerryFarmFeature : Feature {
             }
             acc.joyRelease()
             return "disabled"
+        }
+
+        /** Красного в зоне ника заметно больше обычного: ягоды могут лежать под ником. Берёт последний кадр без нового снимка. */
+        fun labelHot(tag: String): Boolean {
+            val fr = frame ?: return false
+            val n = labelRed(fr)
+            val hot = n > LABEL_RED_THR
+            log(tag + " label_red=" + n + " thr=" + LABEL_RED_THR + (if (hot) " HOT" else ""))
+            if (hot) labelHits++
+            return hot
         }
 
         fun joyLogOn(on: Boolean) {
@@ -394,6 +463,7 @@ object BerryFarmFeature : Feature {
             var px0 = 0
             var py0 = 0
             var had = false
+            var cap = 100000L
             while (alive()) {
                 if (SystemClock.elapsedRealtime() - tS > maxMs) break
                 tick()
@@ -420,12 +490,19 @@ object BerryFarmFeature : Feature {
                     log(tag + " PUSH_EFFECT hold=" + prevHold + " dux=" + r1(p.ux - q.ux) + " duy=" + r1(p.uy - q.uy) +
                         " dxy=" + (if (had && haveXy) (curX - px0).toString() + "," + (curY - py0) else "?"))
                     if (prevHold == 80L && mv < 0.15) weak++
+                    // проскок: куча теперь с другой стороны, следующий толчок вдвое короче
+                    if (prevHold > 0L && Math.hypot(q.ux, q.uy) > 0.3 && d > 0.3 && p.ux * q.ux + p.uy * q.uy < 0.0) {
+                        cap = Math.max(60L, prevHold / 2)
+                        overshoots++
+                        log(tag + " OVERSHOOT prev_hold=" + prevHold + " cap=" + cap)
+                    }
                     prev = null
                 }
                 log(tag + " pile ux=" + r1(p.ux) + " uy=" + r1(p.uy) + " d=" + r1(d) + " red=" + p.red + " box=" + p.bw + "x" + p.bh + " n=" + ps.size)
                 if (d < 0.2) { res = "on_pile"; break }
                 // если 80 мс дважды не сдвинули персонажа, дальше 150 мс
-                val hold = if (d < 1.2) (if (weak >= 2) 150L else 80L) else if (d < 1.6) 150L else 300L
+                val hold0 = if (d < 1.2) (if (weak >= 2) 150L else 80L) else if (d < 1.6) 150L else 300L
+                val hold = if (hold0 > cap) cap else hold0
                 prev = p
                 prevHold = hold
                 px0 = curX
@@ -499,8 +576,13 @@ object BerryFarmFeature : Feature {
             red = if (f0 != null) r.nearPiles(f0, false, tx, ty) else emptyList<Pile>()
             r.logSpots("ARRIVE_RECHECK", red, tx, ty)
         }
-        val choice = if (red.isNotEmpty()) "pick_red" else if (emptyNear && !fullNear) "skip_empty" else "step"
-        r.log("DECIDE " + choice + " empty_d=" + (if (emptyD < 1e8) r.r1(emptyD) else "none") + " bush_d=" + (if (fullD < 1e8) r.r1(fullD) else "none") + " red=" + red.size)
+        var choice = if (red.isNotEmpty()) "pick_red" else if (emptyNear && !fullNear) "skip_empty" else "step"
+        // куст был пустым на подходе, а вблизи его закрыл персонаж: не наступаем
+        if (choice == "step" && r.approach == "empty" && !fullNear) {
+            choice = "skip_empty"
+            r.log("APPROACH_EMPTY bush was empty on approach and is hidden by the player now: skip")
+        }
+        r.log("DECIDE " + choice + " empty_d=" + (if (emptyD < 1e8) r.r1(emptyD) else "none") + " bush_d=" + (if (fullD < 1e8) r.r1(fullD) else "none") + " red=" + red.size + " approach=" + (if (r.approach.isEmpty()) "none" else r.approach))
         if (choice == "skip_empty") return "empty"
         if (choice == "step") {
             val cx = Math.round(tx).toInt()
@@ -534,9 +616,9 @@ object BerryFarmFeature : Feature {
             r.logSpots(tag, ps, tx, ty)
             return ps.size
         }
-        fun shift(dx: Double, dy: Double) {
-            r.sendDir(dx, dy, 250L)
-            Thread.sleep(600)
+        fun shift(dx: Double, dy: Double, ms: Long) {
+            r.sendDir(dx, dy, ms)
+            Thread.sleep(ms + 350L)
             acc.joyRelease()
             Thread.sleep(200)
         }
@@ -550,8 +632,14 @@ object BerryFarmFeature : Feature {
             Thread.sleep(300)
             left = look("LEFT")
             // красного не видно: проверяем ещё с двух позиций (под телом и значком клана не видно)
-            if (left == 0) { shift(0.0, -1.0); left = look("CHECK_DOWN") }
-            if (left == 0) { shift(1.0, 0.0); left = look("CHECK_SIDE") }
+            // красного нет, но в зоне ника его больше обычного: ягоды под ником, отходим, чтобы ник сдвинулся
+            if (left == 0 && r.labelHot("LABEL")) {
+                shift(-1.0, 0.0, 500L)
+                left = look("REVEAL_LEFT")
+                if (left == 0) { shift(1.0, 0.0, 900L); left = look("REVEAL_RIGHT") }
+            }
+            if (left == 0) { shift(0.0, -1.0, 250L); left = look("CHECK_DOWN") }
+            if (left == 0) { shift(1.0, 0.0, 250L); left = look("CHECK_SIDE") }
             r.log("PICK_AFTER round=" + round + " piles_left=" + left)
             if (left == 0) { r.picked++; break }
         }
@@ -567,7 +655,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p102 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p103 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -601,6 +689,7 @@ object BerryFarmFeature : Feature {
                 host.toast("Куст #" + (bi + 1) + ", расстояние " + bd.toInt())
                 r.scene("start")
                 val limit = Math.min(120000L, (bd / 6.0 * 2000.0).toLong() + 20000L)
+                r.approach = ""
                 val w0 = SystemClock.elapsedRealtime()
                 val res = r.goTo(tx, ty, 1.2, limit, "walk")
                 val walk = SystemClock.elapsedRealtime() - w0
@@ -625,7 +714,7 @@ object BerryFarmFeature : Feature {
             if (runId == my) acc.joyRelease()
             r.joyLogOn(false)
             r.log("SUMMARY bushes=" + results.joinToString(",") + " picked=" + r.picked + " pushes=" + r.pushes + " stalls=" + r.stalls +
-                " kick_fixed=" + r.kickFixed + " detours=" + r.detours + " xy_losses=" + r.xyLosses + " xy_lost_ms=" + r.xyLostMs +
+                " kick_fixed=" + r.kickFixed + " rolls=" + r.rolls + " overshoots=" + r.overshoots + " label_hits=" + r.labelHits + " detours=" + r.detours + " xy_losses=" + r.xyLosses + " xy_lost_ms=" + r.xyLostMs +
                 " walk_ms=" + r.walkMs + " step_ms=" + r.stepMs + " pick_ms=" + r.pickMs + " pngs=" + r.pngN)
             r.log("END why=" + why + " " + acc.joyStats())
             save(host, r)

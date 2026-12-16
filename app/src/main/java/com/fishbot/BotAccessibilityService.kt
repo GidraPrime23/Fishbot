@@ -186,10 +186,55 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ---- p103: кувырок. Касание кнопки идёт вторым пальцем в ближайшем штрихе джойстика ----
+    @Volatile private var rollPending = false
+    private var rollPx = 0f
+    private var rollPy = 0f
+    private var rollSent = 0
+
+    fun joyRoll(x: Float, y: Float) {
+        main.post {
+            rollPx = x
+            rollPy = y
+            rollPending = true
+            try {
+                if (!joyInFlight) {
+                    if (joyWant) joyPump() else rollAlone()
+                }
+            } catch (e: Throwable) { jlog("roll error " + e) }
+            main.postDelayed({
+                if (rollPending) { rollPending = false; jlog("roll dropped: no gesture took it in 400 ms") }
+            }, 400L)
+        }
+    }
+
+    private fun rollAlone() {
+        rollPending = false
+        val p = Path()
+        p.moveTo(rollPx, rollPy)
+        val ok = dispatchGesture(GestureDescription.Builder().addStroke(StrokeDescription(p, 0L, 60L, false)).build(), null, null)
+        jlog("roll alone sent ok=$ok at=${rollPx.toInt()},${rollPy.toInt()}")
+    }
+
+    private fun joyGesture(st: StrokeDescription): GestureDescription {
+        val b = GestureDescription.Builder().addStroke(st)
+        if (rollPending) {
+            rollPending = false
+            try {
+                val rp = Path()
+                rp.moveTo(rollPx, rollPy)
+                b.addStroke(StrokeDescription(rp, 0L, 60L, false))
+                rollSent++
+                jlog("roll #$rollSent tap added at=${rollPx.toInt()},${rollPy.toInt()}")
+            } catch (e: Throwable) { jlog("roll add error " + e) }
+        }
+        return b.build()
+    }
+
     private fun joyDispatch(st: StrokeDescription, n: Int, willCont: Boolean, endX: Float, endY: Float, what: String) {
         joyInFlight = true
         val ok = dispatchGesture(
-            GestureDescription.Builder().addStroke(st).build(),
+            joyGesture(st),
             object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     joyInFlight = false
