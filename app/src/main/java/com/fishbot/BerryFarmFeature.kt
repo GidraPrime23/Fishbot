@@ -648,7 +648,7 @@ object BerryFarmFeature : Feature {
             red = if (f0 != null) r.nearPiles(f0, false, tx, ty) else emptyList<Pile>()
             r.logSpots("ARRIVE_RECHECK", red, tx, ty)
         }
-        var choice = if (red.isNotEmpty()) "pick_red" else if (emptyNear && !fullNear) "skip_empty" else "step"
+        var choice = if (red.isNotEmpty()) "step_red" else if (emptyNear && !fullNear) "skip_empty" else "step"
         // куст был пустым на подходе, а вблизи его закрыл персонаж: не наступаем
         if (choice == "step" && r.approach == "empty" && !fullNear) {
             choice = "skip_empty"
@@ -656,32 +656,58 @@ object BerryFarmFeature : Feature {
         }
         r.log("DECIDE " + choice + " empty_d=" + (if (emptyD < 1e8) r.r1(emptyD) else "none") + " bush_d=" + (if (fullD < 1e8) r.r1(fullD) else "none") + " red=" + red.size + " approach=" + (if (r.approach.isEmpty()) "none" else r.approach))
         if (choice == "skip_empty") return "empty"
-        // p105: круг прямыми отрезками. Ягоды падают в 0,7-2,3 клетки от куста, подбираются при проходе рядом.
-        val seenRed = red.isNotEmpty()
-        if (choice == "step") {
-            val cx = Math.round(tx).toInt()
-            val cy = Math.round(ty).toInt()
-            val s0 = SystemClock.elapsedRealtime()
-            val st = r.stepOn(cx, cy, 8000L, "step")
-            r.log("STEP_RESULT " + st + " cell=" + cx + "," + cy + " " + acc.joyStats())
-            r.stepMs += SystemClock.elapsedRealtime() - s0
-            if (st == "empty_seen") return "empty"
+        // p106: сначала пробегаем по прямой через клетку куста и проверяем, что ягоды с него упали.
+        val cx = Math.round(tx).toInt()
+        val cy = Math.round(ty).toInt()
+        var bushDown = red.isNotEmpty() && emptyNear && !fullNear
+        var pass = 0
+        val s0 = SystemClock.elapsedRealtime()
+        while (r.alive() && !bushDown && pass < 3) {
+            pass++
+            if (!r.tick()) { Thread.sleep(200L); continue }
+            var dx = (cx - r.curX).toDouble()
+            var dy = (cy - r.curY).toDouble()
+            var d = Math.hypot(dx, dy)
+            if (d < 0.5) { dx = 0.0; dy = 1.0; d = 0.3 }
+            val ms = ((d + 1.2) * CELL_MS).toLong()
+            r.log("PASS " + pass + " xy=" + r.curX + "," + r.curY + " cell=" + cx + "," + cy + " ms=" + ms)
+            r.sendDir(dx, dy, ms + 100L)
+            Thread.sleep(ms)
+            acc.joyRelease()
+            Thread.sleep(250L)
+            r.tick()
+            var still = false
+            var empty = false
+            for (si in r.scene("pass")) {
+                val bd = Math.hypot(si.wx - tx, si.wy - ty)
+                if (si.kind == "BUSH" && bd < 1.3) still = true
+                if (si.kind == "EMPTY" && bd < 1.5) empty = true
+            }
+            bushDown = !still && r.frame != null
+            r.log("PASS_RESULT " + pass + " still_full=" + still + " empty_seen=" + empty)
+        }
+        r.stepMs += SystemClock.elapsedRealtime() - s0
+        if (!bushDown) {
+            r.log("COLLECT_END not_triggered passes=" + pass)
+            r.dump("pile_left")
+            return "not_triggered"
         }
         val p0 = SystemClock.elapsedRealtime()
         var piles: List<Pile> = emptyList<Pile>()
+        var seenRed = false
         fun look(tag: String): Int {
             r.tick()
             val f = r.frame
             if (f == null) return -1
             piles = r.nearPiles(f, false, tx, ty)
             r.logSpots(tag, piles, tx, ty)
+            if (piles.isNotEmpty()) seenRed = true
             return piles.size
         }
-        if (r.alive()) r.ringWalk(RING_HALF)
-        Thread.sleep(150L)
-        var left = look("AFTER_RING")
+        var left = look("FALLEN")
+        if (left <= 0) { Thread.sleep(300L); left = look("FALLEN_RECHECK") }
         var round = 0
-        while (r.alive() && left > 0 && round < 2) {
+        while (r.alive() && left > 0 && round < 4) {
             round++
             val pp = piles[0]
             val d = Math.hypot(pp.ux, pp.uy)
@@ -690,13 +716,13 @@ object BerryFarmFeature : Feature {
             r.sendDir(pp.ux, pp.uy, ms + 100L)
             Thread.sleep(ms)
             acc.joyRelease()
-            Thread.sleep(150L)
+            Thread.sleep(120L)
             left = look("AFTER_RUN" + round)
         }
         acc.joyRelease()
         val g = r.pickups - pk0
         r.pickMs += SystemClock.elapsedRealtime() - p0
-        r.log("COLLECT_END red_left=" + left + " icons=" + g + " seen_red=" + seenRed)
+        r.log("COLLECT_END red_left=" + left + " icons=" + g + " seen_red=" + seenRed + " passes=" + pass)
         if (left == 0) {
             if (seenRed || g >= 1) { r.picked++; return "collected" }
             r.dump("no_pile")
@@ -712,7 +738,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p105 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p106 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
