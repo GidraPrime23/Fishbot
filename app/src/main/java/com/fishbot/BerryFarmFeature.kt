@@ -213,8 +213,8 @@ object BerryFarmFeature : Feature {
         var rolls = 0
         var overshoots = 0
         var labelHits = 0
-        val rollX = 0.956f * w
-        val rollY = 0.610f * h
+        val rollX = 0.9587f * w
+        val rollY = 0.6082f * h
 
         fun log(s: String) { synchronized(sb) { sb.append(SystemClock.elapsedRealtime() - t0).append(' ').append(s).append('\n') } }
 
@@ -324,18 +324,31 @@ object BerryFarmFeature : Feature {
                 val now = SystemClock.elapsedRealtime()
                 if (!ok) {
                     miss++
-                    val blindMs = if (lastDist > 25.0) 4000L else Math.max(0L, ((lastDist - 2.0) / 5.5 * 1000.0).toLong())
+                    val blindMs = if (lastDist > 25.0) 9000L else Math.max(0L, ((lastDist - 2.0) / 4.5 * 1000.0).toLong())
                     val blind = !first && now - seenT < blindMs
                     log(tag + " xy=? " + miss + " " + failWhy + (if (blind) " blind" else ""))
                     if (miss == 3 && lossDumps < 5 && (!blind || lastDist > 25.0)) { lossDumps++; dump("xylost") }
                     if (miss == 12 && !noxyDumped) { noxyDumped = true; dump("noxy") }
                     if (blind) {
+                        if (miss == 12 || miss == 24) {
+                            // долго вслепую без возврата X/Y: возможно, упёрлись; один шаг вбок (второй раз в другую сторону)
+                            val bx = (lastEx - ax).toDouble()
+                            val by = (ay - lastEy).toDouble()
+                            val sg = if (miss == 12) 1.0 else -1.0
+                            val keepX = lastEx
+                            val keepY = lastEy
+                            log(tag + " BLIND_KICK miss=" + miss)
+                            sendDir(-by * sg, bx * sg, 900L)
+                            Thread.sleep(900L)
+                            lastEx = keepX
+                            lastEy = keepY
+                        }
                         acc.joyMove(ax, ay, lastEx, lastEy, 2, 1200L)
                     } else if (!released) {
                         acc.joyRelease()
                         released = true
                     }
-                    if (now - seenT > 10000L) return "no_xy"
+                    if (now - seenT > 13000L) return "no_xy"
                     if (now - tStart > maxMs) return "timeout"
                     Thread.sleep(200)
                     continue
@@ -690,6 +703,10 @@ object BerryFarmFeature : Feature {
         var waits = 0
         var steps = 0
         var held = true
+        var pu = 0.0
+        var pv = 0.0
+        var pd = 9.0
+        var stale = 0
         while (r.alive() && SystemClock.elapsedRealtime() - p0 < 4000L) {
             val ps = look()
             if (ps == null) { Thread.sleep(40L); continue }
@@ -702,7 +719,23 @@ object BerryFarmFeature : Feature {
                 continue
             }
             waits = 0
-            val p = ps[0]
+            var p = ps[0]
+            if (pd < 9.0) {
+                var fwd: Pile? = null
+                for (c in ps) { if (c.ux * pu + c.uy * pv >= 0.0) { fwd = c; break } }
+                if (fwd != null) {
+                    p = fwd
+                } else if (pd < 1.3 && stale < 2) {
+                    stale++
+                    r.log("STEER_SKIP back d=" + r.r1(Math.hypot(p.ux, p.uy)) + " prev_d=" + r.r1(pd))
+                    Thread.sleep(40L)
+                    continue
+                }
+            }
+            stale = 0
+            pu = p.ux
+            pv = p.uy
+            pd = Math.hypot(p.ux, p.uy)
             steps++
             r.log("STEER " + steps + " ux=" + r.r1(p.ux) + " uy=" + r.r1(p.uy) + " d=" + r.r1(Math.hypot(p.ux, p.uy)) + " n=" + ps.size)
             r.sendDir(p.ux, p.uy, 350L)
@@ -724,11 +757,12 @@ object BerryFarmFeature : Feature {
 
     private fun session(host: FeatureHost, acc: BotAccessibilityService, my: Int, w: Int, h: Int) {
         val r = Run(host, acc, w, h) { runId == my }
+        acc.rollLog = { s: String -> r.log("  R " + s) }
         var why = "disabled"
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p107 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p108 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)

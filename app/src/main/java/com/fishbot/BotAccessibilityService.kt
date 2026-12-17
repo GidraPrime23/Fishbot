@@ -187,6 +187,12 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     // ---- p103: кувырок. Касание кнопки идёт вторым пальцем в ближайшем штрихе джойстика ----
+    @Volatile var rollLog: ((String) -> Unit)? = null
+    private fun rlog(s: String) {
+        jlog(s)
+        try { rollLog?.invoke(s) } catch (_: Throwable) {}
+    }
+
     @Volatile private var rollPending = false
     private var rollPx = 0f
     private var rollPy = 0f
@@ -201,9 +207,9 @@ class BotAccessibilityService : AccessibilityService() {
                 if (!joyInFlight) {
                     if (joyWant) joyPump() else rollAlone()
                 }
-            } catch (e: Throwable) { jlog("roll error " + e) }
+            } catch (e: Throwable) { rlog("roll error " + e) }
             main.postDelayed({
-                if (rollPending) { rollPending = false; jlog("roll dropped: no gesture took it in 400 ms") }
+                if (rollPending) { rollPending = false; rlog("roll dropped: no gesture took it in 400 ms") }
             }, 400L)
         }
     }
@@ -213,7 +219,7 @@ class BotAccessibilityService : AccessibilityService() {
         val p = Path()
         p.moveTo(rollPx, rollPy)
         val ok = dispatchGesture(GestureDescription.Builder().addStroke(StrokeDescription(p, 0L, 60L, false)).build(), null, null)
-        jlog("roll alone sent ok=$ok at=${rollPx.toInt()},${rollPy.toInt()}")
+        rlog("roll alone sent ok=$ok at=${rollPx.toInt()},${rollPy.toInt()}")
     }
 
     private fun joyGesture(st: StrokeDescription): GestureDescription {
@@ -223,10 +229,11 @@ class BotAccessibilityService : AccessibilityService() {
             try {
                 val rp = Path()
                 rp.moveTo(rollPx, rollPy)
-                b.addStroke(StrokeDescription(rp, 0L, 60L, false))
+                val td = Math.max(40L, st.duration)
+                b.addStroke(StrokeDescription(rp, 0L, td, false))
                 rollSent++
-                jlog("roll #$rollSent tap added at=${rollPx.toInt()},${rollPy.toInt()}")
-            } catch (e: Throwable) { jlog("roll add error " + e) }
+                rlog("roll #$rollSent tap added at=${rollPx.toInt()},${rollPy.toInt()} dur=$td")
+            } catch (e: Throwable) { rlog("roll add error " + e) }
         }
         return b.build()
     }
