@@ -24,11 +24,12 @@ object BerryFarmFeature : Feature {
     private const val ROLL_MIN_DIST = 7.0
     private const val ROLL_GAP_MS = 1600L
     /** p104: кувырок в ходьбе выключен (рывки ходьбы), включать после отдельного теста кнопки. */
-    private const val ROLL_ENABLED = true
+    private const val ROLL_ENABLED = false
     /** p105: круг сбора, полусторона квадрата в клетках (ягоды лежат в 0,7-2,3 клетки от куста). */
     private const val RING_HALF = 1.5
     /** p105: время одной клетки ходьбы в мс (около 5,5 клетки в секунду); подстраивать по логу RING. */
     private const val CELL_MS = 190.0
+    private const val WALK_CPS = 5.1
 
     override fun onEnable(host: FeatureHost) {
         host.stopWork()
@@ -330,11 +331,11 @@ object BerryFarmFeature : Feature {
                     if (miss == 3 && lossDumps < 5 && (!blind || lastDist > 25.0)) { lossDumps++; dump("xylost") }
                     if (miss == 12 && !noxyDumped) { noxyDumped = true; dump("noxy") }
                     if (blind) {
-                        if (miss == 12 || miss == 24) {
+                        if (miss == 20 || miss == 40) {
                             // долго вслепую без возврата X/Y: возможно, упёрлись; один шаг вбок (второй раз в другую сторону)
                             val bx = (lastEx - ax).toDouble()
                             val by = (ay - lastEy).toDouble()
-                            val sg = if (miss == 12) 1.0 else -1.0
+                            val sg = if (miss == 20) 1.0 else -1.0
                             val keepX = lastEx
                             val keepY = lastEy
                             log(tag + " BLIND_KICK miss=" + miss)
@@ -695,7 +696,7 @@ object BerryFarmFeature : Feature {
             r.tick()
             val f = r.frame ?: return null
             // ягоды дальше 2,6 клетки от куста не берём: это чужие
-            val ps = r.nearPiles(f, false, tx, ty).filter { !r.haveXy || Math.hypot(r.curX + it.ux - tx, r.curY + it.uy - ty) <= 2.6 }
+            val ps = r.nearPiles(f, false, tx, ty).filter { Math.hypot(r.curX + it.ux - tx, r.curY + it.uy - ty) <= (if (r.haveXy) 2.6 else 3.4) }
             if (ps.isNotEmpty()) seenRed = true
             return ps
         }
@@ -703,46 +704,79 @@ object BerryFarmFeature : Feature {
         var waits = 0
         var steps = 0
         var held = true
-        var pu = 0.0
-        var pv = 0.0
-        var pd = 9.0
-        var stale = 0
+        var tgU = 0.0
+        var tgV = 0.0
+        var tgT = 0L
+        var haveTg = false
+        var ghost = 0
+        fun nearestOf(l: List<Pile>): Pile {
+            var b = l[0]
+            var bd = Math.hypot(b.ux, b.uy)
+            for (c in l) {
+                val dd = Math.hypot(c.ux, c.uy)
+                if (dd < bd) { bd = dd; b = c }
+            }
+            return b
+        }
         while (r.alive() && SystemClock.elapsedRealtime() - p0 < 4000L) {
             val ps = look()
             if (ps == null) { Thread.sleep(40L); continue }
             left = ps.size
             if (ps.isEmpty()) {
-                if (held) { acc.joyRelease(); held = false }
                 waits++
                 if (waits >= 3) break
-                Thread.sleep(150L)
+                Thread.sleep(100L)
                 continue
             }
             waits = 0
-            var p = ps[0]
-            if (pd < 9.0) {
-                var fwd: Pile? = null
-                for (c in ps) { if (c.ux * pu + c.uy * pv >= 0.0) { fwd = c; break } }
-                if (fwd != null) {
-                    p = fwd
-                } else if (pd < 1.3 && stale < 2) {
-                    stale++
-                    r.log("STEER_SKIP back d=" + r.r1(Math.hypot(p.ux, p.uy)) + " prev_d=" + r.r1(pd))
-                    Thread.sleep(40L)
-                    continue
+            val nowS = SystemClock.elapsedRealtime()
+            var p: Pile = nearestOf(ps)
+            if (haveTg) {
+                // где цель должна быть сейчас, если мы бежали к ней со скоростью WALK_CPS с момента прошлого кадра
+                val dTg = Math.hypot(tgU, tgV)
+                val adv = Math.min(dTg, WALK_CPS * (nowS - tgT) / 1000.0)
+                val k = if (dTg > 1e-6) (dTg - adv) / dTg else 0.0
+                val eu = tgU * k
+                val ev = tgV * k
+                if (dTg - adv > 0.3) {
+                    // цель ещё впереди: держимся её, если она видна рядом с ожидаемым местом
+                    var best: Pile? = null
+                    var bd2 = 1.2
+                    for (c in ps) {
+                        val dd = Math.hypot(c.ux - eu, c.uy - ev)
+                        if (dd < bd2) { bd2 = dd; best = c }
+                    }
+                    if (best != null) p = best
+                    ghost = 0
+                } else {
+                    // уже добежали: ягода у ожидаемого места в кадре это «призрак» (кадр запоздал), до 2 кадров её пропускаем
+                    var near: Pile? = null
+                    var nd = 1e9
+                    for (c in ps) {
+                        if (ghost < 2 && Math.hypot(c.ux - eu, c.uy - ev) < 0.9) continue
+                        val dd = Math.hypot(c.ux, c.uy)
+                        if (dd < nd) { nd = dd; near = c }
+                    }
+                    if (near == null) {
+                        ghost++
+                        r.log("STEER_SKIP ghost=" + ghost + " n=" + ps.size)
+                        Thread.sleep(40L)
+                        continue
+                    }
+                    p = near
                 }
             }
-            stale = 0
-            pu = p.ux
-            pv = p.uy
-            pd = Math.hypot(p.ux, p.uy)
+            tgU = p.ux
+            tgV = p.uy
+            tgT = nowS
+            haveTg = true
             steps++
             r.log("STEER " + steps + " ux=" + r.r1(p.ux) + " uy=" + r.r1(p.uy) + " d=" + r.r1(Math.hypot(p.ux, p.uy)) + " n=" + ps.size)
             r.sendDir(p.ux, p.uy, 350L)
             held = true
             Thread.sleep(40L)
         }
-        acc.joyRelease()
+        if (left != 0) acc.joyRelease()
         val g = r.pickups - pk0
         r.pickMs += SystemClock.elapsedRealtime() - p0
         r.log("COLLECT_END red_left=" + left + " icons=" + g + " seen_red=" + seenRed + " passes=" + pass + " steps=" + steps)
@@ -762,7 +796,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p108 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p109 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
