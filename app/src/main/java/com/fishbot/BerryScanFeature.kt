@@ -49,6 +49,8 @@ object BerryScanFeature : Feature {
     private const val GRID_H = 10
     private const val BEST_MAX = 58.0    // цифра принимается, если расстояние до образца не больше
     private const val MARGIN_MIN = 22.0  // и до второго по близости образца дальше хотя бы на столько
+    private const val HINT_BEST_MAX = 200.0  // p111: чтение с подсказкой: цифра принимается, если расстояние до образца не больше
+    private const val HINT_MARGIN = 20.0     // и до второго образца дальше хотя бы на столько (иначе цифра считается закрытой)
     private const val FOLIAGE_PAD = 6    // рамка красного расширяется на столько px (на кадре 2712 px) при подсчёте листвы
     private const val MIN_FOLIAGE_PCT = 30  // листвы в рамке меньше, %: «drop» (упавшие ягоды), а не куст
     private const val MIN_ICON_WHITE = 40   // зона плашки: значок «!» только если белых точек вокруг не меньше стольких (на кадре 2712 px); у упавших ягод их 0
@@ -69,6 +71,7 @@ object BerryScanFeature : Feature {
 
     @Volatile private var runId = 0
     @Volatile private var active = false
+    @Volatile private var xyLay: IntArray? = null  // p111: раскладка цифр X/Y последнего удачного чтения: nx, ny, строка верха, строка низа, пары x0,x1
 
     private class Cand(
         val cx: Int, val cy: Int, val x0: Int, val y0: Int, val w: Int, val h: Int,
@@ -123,6 +126,164 @@ object BerryScanFeature : Feature {
     override fun onDisable(host: FeatureHost) {
         runId++
         active = false
+    }
+
+    // p111: чтение X/Y с подсказкой от прошлой позиции (когда обычное чтение не удалось: череп, ветка, полоса опыта поверх цифр)
+    private fun isTextLoose(c: Int): Boolean {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val b = c and 255
+        return r >= 150 && g >= 150 && b >= 135
+    }
+
+    // цифра в ячейке по раскладке удачного чтения: 0-9, или -1, если закрыта (расстояние большое или второй образец рядом)
+    private fun hintDigit(f: ScanFrame, xa: Int, xb: Int, ya: Int, yb: Int): Int {
+        val W = f.w
+        val w = xb - xa + 1
+        val h = yb - ya + 1
+        if (w < GRID_W || h < GRID_H || xa < 0 || xb >= W || yb * W + xb >= f.px.size) return -1
+        val out = DoubleArray(10)
+        for (d in 0 until 10) out[d] = 1e9
+        for (variant in 0 until 2) {
+            val g = DoubleArray(GRID_W * GRID_H)
+            for (gy in 0 until GRID_H) {
+                val y0 = gy * h / GRID_H
+                val y1 = maxOf(y0 + 1, (gy + 1) * h / GRID_H)
+                for (gx in 0 until GRID_W) {
+                    val x0 = gx * w / GRID_W
+                    val x1 = maxOf(x0 + 1, (gx + 1) * w / GRID_W)
+                    var n = 0
+                    for (yy in y0 until y1) {
+                        for (xx in x0 until x1) {
+                            val c = f.px[(ya + yy) * W + xa + xx]
+                            if (if (variant == 0) isText(c) else isTextLoose(c)) n++
+                        }
+                    }
+                    g[gy * GRID_W + gx] = n * 9.0 / ((y1 - y0) * (x1 - x0))
+                }
+            }
+            for (d in 0 until 10) {
+                val t = DIGIT_TPL[d]
+                var dist = 0.0
+                for (i in 0 until GRID_W * GRID_H) {
+                    dist += Math.abs((t[i] - '0') - g[i])
+                }
+                if (dist < out[d]) out[d] = dist
+            }
+        }
+        var best = 1e9
+        var second = 1e9
+        var bestD = -1
+        for (d in 0 until 10) {
+            if (out[d] < best) {
+                second = best
+                best = out[d]
+                bestD = d
+            } else if (out[d] < second) {
+                second = out[d]
+            }
+        }
+        if (best > HINT_BEST_MAX || second - best < HINT_MARGIN) return -1
+        return bestD
+    }
+
+    // значение координаты в окне center +- rad, совпадающее с читаемыми цифрами; не больше одной закрытой цифры; ближайшее к center
+    private fun hintCoord(dg: IntArray, from: Int, n: Int, center: Int, rad: Int): Int {
+        var unread = 0
+        for (k in 0 until n) if (dg[from + k] < 0) unread++
+        if (unread > 1) return -1
+        var best = -1
+        var bestGap = Int.MAX_VALUE
+        var lo = center - rad
+        if (lo < 0) lo = 0
+        for (v in lo..center + rad) {
+            val sv = v.toString()
+            if (sv.length != n) continue
+            var match = true
+            for (k in 0 until n) {
+                if (dg[from + k] >= 0 && (sv[k] - '0') != dg[from + k]) { match = false; break }
+            }
+            if (!match) continue
+            val gap = Math.abs(v - center)
+            if (gap < bestGap) {
+                bestGap = gap
+                best = v
+            }
+        }
+        return best
+    }
+
+    fun xyHint(f: ScanFrame, hx: Int, hy: Int, rad: Int): IntArray? {
+        val lay = xyLay ?: return null
+        val nx = lay[0]
+        val ny = lay[1]
+        val n = nx + ny
+        if (lay.size != 4 + 2 * n) return null
+        val dg = IntArray(n)
+        for (k in 0 until n) dg[k] = hintDigit(f, lay[4 + 2 * k], lay[5 + 2 * k], lay[2], lay[3])
+        val x = hintCoord(dg, 0, nx, hx, rad)
+        val y = hintCoord(dg, nx, ny, hy, rad)
+        if (x < 0 || y < 0) return null
+        return intArrayOf(x, y)
+    }
+
+    // p111: доля неизменных «предметных» (не земля) точек между двумя кадрами: стоим на месте: ближе к 1, идём: заметно меньше; -1, если мало деталей
+    fun stillFrac(a: ScanFrame, b: ScanFrame): Double {
+        if (a.w != b.w || a.h != b.h || a.px.size < a.w * a.h || b.px.size < b.w * b.h) return -1.0
+        val W = a.w
+        val H = a.h
+        val y0 = (0.20 * H).toInt()
+        val y1 = (0.82 * H).toInt()
+        val x0 = (0.25 * W).toInt()
+        val x1 = (0.84 * W).toInt()
+        val nr = ((y1 - y0) / 24 + 1) * ((x1 - x0) / 24 + 1)
+        val rs = IntArray(nr)
+        val gs = IntArray(nr)
+        val bs = IntArray(nr)
+        var m = 0
+        var yy = y0
+        while (yy < y1) {
+            var xx = x0
+            while (xx < x1) {
+                val c = a.px[yy * W + xx]
+                rs[m] = (c shr 16) and 255
+                gs[m] = (c shr 8) and 255
+                bs[m] = c and 255
+                m++
+                xx += 24
+            }
+            yy += 24
+        }
+        if (m < 20) return -1.0
+        java.util.Arrays.sort(rs, 0, m)
+        java.util.Arrays.sort(gs, 0, m)
+        java.util.Arrays.sort(bs, 0, m)
+        val gr = rs[m / 2]
+        val gg = gs[m / 2]
+        val gb = bs[m / 2]
+        var n = 0
+        var same = 0
+        yy = y0
+        while (yy < y1) {
+            var xx = x0
+            while (xx < x1) {
+                if (Math.abs(xx - W / 2) < 90 && Math.abs(yy - H / 2) < 110) { xx += 6; continue }
+                val c = a.px[yy * W + xx]
+                val r1 = (c shr 16) and 255
+                val g1 = (c shr 8) and 255
+                val b1 = c and 255
+                if (Math.abs(r1 - gr) + Math.abs(g1 - gg) + Math.abs(b1 - gb) > 45) {
+                    n++
+                    val c2 = b.px[yy * W + xx]
+                    val d = Math.abs(r1 - ((c2 shr 16) and 255)) + Math.abs(g1 - ((c2 shr 8) and 255)) + Math.abs(b1 - (c2 and 255))
+                    if (d <= 45) same++
+                }
+                xx += 6
+            }
+            yy += 6
+        }
+        if (n < 150) return -1.0
+        return same.toDouble() / n
     }
 
     // p96: доступ для BerryFarmFeature
@@ -594,6 +755,19 @@ object BerryScanFeature : Feature {
             if (d < 0) return xyFail(if (i < ci) "digX" else "digY")
             if (i < ci) xv = xv * 10 + d else yv = yv * 10 + d
         }
+        val lay = IntArray(4 + 2 * (nx + ny))
+        lay[0] = nx
+        lay[1] = ny
+        lay[2] = cy0 + b0
+        lay[3] = cy0 + b1
+        var lk = 0
+        for (i in 0 until nRuns) {
+            if (i == ci || i == ci - 1) continue
+            lay[4 + 2 * lk] = xs + runS[i]
+            lay[5 + 2 * lk] = xs + runE[i]
+            lk++
+        }
+        xyLay = lay
         return XyRead(true, xv, yv, "ok")
     }
 

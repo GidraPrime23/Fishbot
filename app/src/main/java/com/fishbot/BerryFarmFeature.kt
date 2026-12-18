@@ -34,6 +34,9 @@ object BerryFarmFeature : Feature {
     private const val SKIP_CELLS = 0.35
     private const val REPRESS_MS = 450L
     private const val MAX_VISITS = 5
+    private const val STILL_FRAC = 0.5
+    private const val STILL_TICKS = 4
+    private const val START_TRIES = 120
     private const val JOY_DEBUG = true
 
     override fun onEnable(host: FeatureHost) {
@@ -222,6 +225,10 @@ object BerryFarmFeature : Feature {
         var overshoots = 0
         var labelHits = 0
         var represses = 0
+        var hinted = 0
+        var stillKicks = 0
+        var kickN = 0
+        @Volatile var lastGrab: ScanFrame? = null
         val rollX = 0.9587f * w
         val rollY = 0.6082f * h
 
@@ -233,11 +240,22 @@ object BerryFarmFeature : Feature {
             ticks++
             val f = host.grabFrame()
             frame = f
+            lastGrab = f
             var p: IntArray? = null
             var bad = "frame " + host.grabWhy()
             if (f != null) {
                 p = BerryScanFeature.xyAt(f)
                 if (p == null) bad = BerryScanFeature.xyWhy(f)
+                if (p == null && lastT != 0L) {
+                    val dtH = (SystemClock.elapsedRealtime() - lastT) / 1000.0
+                    val radH = Math.min(30, (3.0 + 6.0 * dtH).toInt())
+                    val hp = BerryScanFeature.xyHint(f, lastX, lastY, radH)
+                    if (hp != null) {
+                        hinted++
+                        if (hinted <= 40) log("XY_HINT xy=" + hp[0] + "," + hp[1] + " was=" + bad + " last=" + lastX + "," + lastY + " rad=" + radH)
+                        p = hp
+                    }
+                }
             }
             val now = SystemClock.elapsedRealtime()
             if (p != null && lastT != 0L) {
@@ -349,6 +367,8 @@ object BerryFarmFeature : Feature {
             var mvY = 0
             var moveT = 0L
             var repressed = false
+            var stillN = 0
+            var prevG: ScanFrame? = null
             joyLogOn(JOY_DEBUG)
             while (alive()) {
                 val ok = tick()
@@ -359,17 +379,27 @@ object BerryFarmFeature : Feature {
                     val blindMs = if (lastDist > 25.0) 9000L else Math.max(0L, ((lastDist - 2.0) / 4.5 * 1000.0).toLong())
                     val blind = !first && now - seenT < blindMs
                     log(tag + " xy=? " + miss + " " + failWhy + (if (blind) " blind" else ""))
+                    val cg = lastGrab
+                    val pg = prevG
+                    if (blind && cg != null && pg != null && pg !== cg) {
+                        val sf = BerryScanFeature.stillFrac(pg, cg)
+                        if (sf >= STILL_FRAC) stillN++ else if (sf >= 0.0) stillN = 0
+                        if (miss % 4 == 1) log(tag + " BLIND_MOVE still=" + r1(sf) + " n=" + stillN)
+                    }
+                    prevG = cg
                     if (miss == 3 && lossDumps < 5 && (!blind || lastDist > 25.0)) { lossDumps++; dump("xylost") }
                     if (miss == 12 && !noxyDumped) { noxyDumped = true; dump("noxy") }
                     if (blind) {
-                        if (miss == 20 || miss == 40) {
+                        if (miss == 20 || miss == 40 || stillN >= STILL_TICKS) {
                             // долго вслепую без возврата X/Y: возможно, упёрлись; один шаг вбок (второй раз в другую сторону)
                             val bx = (lastEx - ax).toDouble()
                             val by = (ay - lastEy).toDouble()
-                            val sg = if (miss == 20) 1.0 else -1.0
+                            val sg = if ((kickN++ % 2) == 0) 1.0 else -1.0
                             val keepX = lastEx
                             val keepY = lastEy
-                            log(tag + " BLIND_KICK miss=" + miss)
+                            if (stillN >= STILL_TICKS) stillKicks++
+                            log(tag + " BLIND_KICK miss=" + miss + " still=" + stillN)
+                            stillN = 0
                             sendDir(-by * sg, bx * sg, 900L)
                             Thread.sleep(900L)
                             lastEx = keepX
@@ -387,6 +417,8 @@ object BerryFarmFeature : Feature {
                 }
                 if (miss >= 2) { winT = now; winBest = lastDist }
                 miss = 0
+                stillN = 0
+                prevG = null
                 released = false
                 val dx = tx - curX
                 val dy = ty - curY
@@ -845,7 +877,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p110 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p111 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -857,9 +889,10 @@ object BerryFarmFeature : Feature {
             var visits = 0
             while (runId == my && visits < MAX_VISITS) {
                 var tries = 0
-                while (runId == my && !r.tick() && tries < 50) {
+                while (runId == my && !r.tick() && tries < START_TRIES) {
                     tries++
                     r.log("start xy=? " + r.failWhy)
+                    if (tries == 10 || tries == 50) r.dump("startxy")
                     Thread.sleep(200)
                 }
                 if (runId != my) return
@@ -908,7 +941,7 @@ object BerryFarmFeature : Feature {
             r.joyLogOn(false)
             try { r.pngThread?.join(4000L) } catch (_: Throwable) {}
             r.log("SUMMARY bushes=" + results.joinToString(",") + " picked=" + r.picked + " pushes=" + r.pushes + " stalls=" + r.stalls +
-                " kick_fixed=" + r.kickFixed + " repress=" + r.represses + " icons=" + r.pickups + " rolls=" + r.rolls + " overshoots=" + r.overshoots + " label_hits=" + r.labelHits + " detours=" + r.detours + " xy_losses=" + r.xyLosses + " xy_lost_ms=" + r.xyLostMs +
+                " kick_fixed=" + r.kickFixed + " repress=" + r.represses + " hinted=" + r.hinted + " still_kicks=" + r.stillKicks + " icons=" + r.pickups + " rolls=" + r.rolls + " overshoots=" + r.overshoots + " label_hits=" + r.labelHits + " detours=" + r.detours + " xy_losses=" + r.xyLosses + " xy_lost_ms=" + r.xyLostMs +
                 " walk_ms=" + r.walkMs + " step_ms=" + r.stepMs + " pick_ms=" + r.pickMs + " pngs=" + r.pngN)
             r.log("END why=" + why + " " + acc.joyStats())
             save(host, r)
