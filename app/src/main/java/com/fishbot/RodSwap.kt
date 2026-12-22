@@ -117,7 +117,35 @@ class RodSwap(
         lastRed = n; lastThr = 150 * sc * sc   // p88: было 90
         lastBox = if (n > 0) "$bx0-$bx1:$by0-$by1" else "-"
         lastWin = intArrayOf(x0, y0, cw, ch)
-        return n >= lastThr
+        // p112: при большом красном (полоса босса) тревога только по приросту над минимумом за последние 45 с
+        val tNow = now()
+        val bigLim = RED_BIG * sc * sc
+        var rise = n
+        var mn = -1
+        var big = false
+        synchronized(redT) {
+            while (redT.isNotEmpty() && tNow - redT[0] > RED_BASE_MS) { redT.removeAt(0); redN.removeAt(0) }
+            for (v in redN) if (mn < 0 || v < mn) mn = v
+            big = n >= bigLim || (mn >= 0 && mn >= bigLim)
+            if (big) {
+                if (mn < 0) {
+                    rise = 0
+                } else {
+                    rise = n - mn
+                    if (rise > RED_RISE_MAX * sc * sc) { redT.clear(); redN.clear(); rise = 0; forceAt = tNow + RED_RECHECK_MS }
+                }
+                if (forceAt == 0L) forceAt = tNow + RED_RECHECK_MS
+            } else {
+                forceAt = 0L
+            }
+            redT.add(tNow); redN.add(n)
+            if (redN.size > 240) { redT.removeAt(0); redN.removeAt(0) }
+        }
+        lastBase = mn; lastBig = big
+        if (!big) { lastForced = false; return n >= lastThr }
+        val forced = tNow >= forceAt
+        lastForced = forced
+        return rise >= lastThr || forced
     }
 
     // ------------------------------------------------- проверка во время мини-игры
@@ -164,6 +192,18 @@ class RodSwap(
     @Volatile private var lastRed = 0
     @Volatile private var lastThr = 0.0
     @Volatile private var lastBox = "-"
+    // p112: полоса босса «Молотоборец» (и другие большие красные элементы HUD) в окне тревоги: плашка даёт 230–350 отсчётов, полоса босса 4100+
+    private val redT = ArrayList<Long>()
+    private val redN = ArrayList<Int>()
+    @Volatile private var forceAt = 0L
+    @Volatile private var lastBase = -1
+    @Volatile private var lastBig = false
+    @Volatile private var lastForced = false
+    private val RED_BIG = 800.0          // столько красных отсчётов и больше: в окне большой красный элемент (имя и полоса босса)
+    private val RED_RISE_MAX = 900.0     // прирост больше этого: появился или сменился большой элемент, а не плашка; берём как новую базу
+    private val RED_BASE_MS = 45000L     // базу красного берём как минимум за последние 45 с
+    private val RED_RECHECK_MS = 90000L  // при большом красном принудительная проверка рюкзака не чаще раза в 90 с
+    private val STAMP = "RODFIX p112"
     @Volatile private var lastWin = intArrayOf(0, 0, 0, 0)
     @Volatile private var alarmInfo = ""
     private var alarmSaved = 0
@@ -193,7 +233,7 @@ class RodSwap(
             lastCrossWhite = white
             val win = lastWin
             alarmInfo = "alarm,red=$lastRed,thr=${"%.0f".format(lastThr)},win=${win[0]},${win[1]},${win[2]},${win[3]}," +
-                "box=$lastBox,cross_white=$white,cross_tot=$tot,frame=${W}x$H"
+                "box=$lastBox,cross_white=$white,cross_tot=$tot,frame=${W}x$H,base=$lastBase,big=$lastBig,forced=$lastForced,$STAMP"
             if (alarmSaved >= 8) return
             alarmSaved++
             val full = grab.region(img, 0, 0, W, H)
@@ -512,7 +552,9 @@ class RodSwap(
             log("tap_equip,${btn[0]},${btn[1]}")
             acc.tap(btn[0].toFloat(), btn[1].toFloat())
             nap(800)
-            val ok = equippedOk(eqBefore)
+            var ok = equippedOk(eqBefore)
+            var okTry = 1   // p112: полоска новой удочки может дорисоваться позже 0,8 с: до 6 проверок
+            while (!ok && okTry < 6 && isActive()) { nap(300); ok = equippedOk(eqBefore); okTry++ }
             if (!ok) {
                 why = "замена не подтвердилась"
                 onState("замена не подтвердилась")
@@ -529,6 +571,7 @@ class RodSwap(
             FloatingService.panelPassThrough?.invoke(false)
             lastWhy = why
             lastDone = now()
+            forceAt = now() + RED_RECHECK_MS   // p112
             FlightLog.save(acc, why, "rodswap")
         }
     }
