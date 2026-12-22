@@ -226,6 +226,9 @@ object BerryFarmFeature : Feature {
         var labelHits = 0
         var represses = 0
         var hinted = 0
+        var preDetours = 0
+        @Volatile var saveThread: Thread? = null
+        val obst = ArrayList<DoubleArray>()   // p113: места, где объезд помог: x, y, курс x, курс y, угол объезда
         var stillKicks = 0
         var kickN = 0
         @Volatile var lastGrab: ScanFrame? = null
@@ -252,7 +255,7 @@ object BerryFarmFeature : Feature {
                     val hp = BerryScanFeature.xyHint(f, lastX, lastY, radH)
                     if (hp != null) {
                         hinted++
-                        if (hinted <= 40) log("XY_HINT xy=" + hp[0] + "," + hp[1] + " was=" + bad + " last=" + lastX + "," + lastY + " rad=" + radH)
+                        if (hinted <= 150) log("XY_HINT xy=" + hp[0] + "," + hp[1] + " was=" + bad + " last=" + lastX + "," + lastY + " rad=" + radH)
                         p = hp
                     }
                 }
@@ -347,6 +350,46 @@ object BerryFarmFeature : Feature {
             acc.joyMove(ax, ay, ex, ey, 2, hold)
         }
 
+        fun saveObst() {
+            try {
+                val sbo = StringBuilder()
+                for (o in obst) sbo.append(o[0]).append(',').append(o[1]).append(',').append(o[2]).append(',').append(o[3]).append(',').append(o[4]).append('\n')
+                java.io.File(host.appContext().filesDir, "fishbot_obstacles.txt").writeText(sbo.toString())
+            } catch (_: Throwable) {}
+        }
+
+        fun loadObst() {
+            try {
+                val fo = java.io.File(host.appContext().filesDir, "fishbot_obstacles.txt")
+                if (fo.isFile) {
+                    for (line in fo.readLines()) {
+                        val pp = line.split(',')
+                        if (pp.size == 5) obst.add(doubleArrayOf(pp[0].toDouble(), pp[1].toDouble(), pp[2].toDouble(), pp[3].toDouble(), pp[4].toDouble()))
+                    }
+                }
+            } catch (_: Throwable) {}
+            log("OBST loaded n=" + obst.size)
+        }
+
+        fun addObstacle(x: Int, y: Int, hx: Double, hy: Double, ang: Double) {
+            val len = Math.hypot(hx, hy)
+            if (len < 1e-6) return
+            val ux = hx / len
+            val uy = hy / len
+            for (o in obst) {
+                if (Math.hypot(o[0] - x, o[1] - y) < 3.0 && o[2] * ux + o[3] * uy > 0.8) {
+                    o[4] = ang
+                    saveObst()
+                    log("OBST update xy=" + x + "," + y + " ang=" + ang.toInt() + " n=" + obst.size)
+                    return
+                }
+            }
+            if (obst.size >= 40) obst.removeAt(0)
+            obst.add(doubleArrayOf(x.toDouble(), y.toDouble(), ux, uy, ang))
+            saveObst()
+            log("OBST add xy=" + x + "," + y + " ang=" + ang.toInt() + " n=" + obst.size)
+        }
+
         fun goTo(tx: Double, ty: Double, stopDist: Double, maxMs: Long, tag: String): String {
             val tStart = SystemClock.elapsedRealtime()
             var winBest = 1e9
@@ -369,6 +412,12 @@ object BerryFarmFeature : Feature {
             var repressed = false
             var stillN = 0
             var prevG: ScanFrame? = null
+            var stallX = 0
+            var stallY = 0
+            var stallHx = 0.0
+            var stallHy = 0.0
+            var fixAng = 0.0
+            var preT = 0L
             joyLogOn(JOY_DEBUG)
             while (alive()) {
                 val ok = tick()
@@ -443,8 +492,44 @@ object BerryFarmFeature : Feature {
                     acc.joyRelease()
                     Thread.sleep(150L)
                     continue
+                } else if (repressed && !kicked && now >= detourUntil && detourN < DETOUR.size && now - moveT > 2 * REPRESS_MS + 150L) {
+                    // p113: после перенажатия всё равно стоим: сразу объезд, не ждём «kick»
+                    kicked = true
+                    stalls++
+                    stallX = curX
+                    stallY = curY
+                    stallHx = dx
+                    stallHy = dy
+                    log("STALL_AT xy=" + curX + "," + curY + " dir=" + r1(dx) + "," + r1(dy) + " early")
+                    detourAng = DETOUR[detourN]
+                    fixAng = detourAng
+                    detourN++
+                    detours++
+                    detourUntil = now + 1200L
+                    winT = now
+                    winBest = dist
+                    log(tag + " DETOUR " + detourN + " ang=" + detourAng.toInt())
                 }
                 if (dist < bestP - 3.0) { bestP = dist; detourN = 0 }
+                if (obst.isNotEmpty() && now >= detourUntil && now - preT > 6000L) {
+                    val hl = Math.hypot(dx, dy)
+                    if (hl > 1e-6) {
+                        for (o in obst) {
+                            val ox = o[0] - curX
+                            val oy = o[1] - curY
+                            val od = Math.hypot(ox, oy)
+                            if (od < 0.5 || od > 4.5) continue
+                            if ((ox * o[2] + oy * o[3]) / od < 0.7) continue
+                            if ((dx * o[2] + dy * o[3]) / hl < 0.8) continue
+                            detourAng = o[4]
+                            detourUntil = now + 1500L
+                            preT = now
+                            preDetours++
+                            log(tag + " PREDETOUR xy=" + curX + "," + curY + " obst=" + r1(o[0]) + "," + r1(o[1]) + " ang=" + o[4].toInt())
+                            break
+                        }
+                    }
+                }
                 var inDetour = now < detourUntil
                 if (!inDetour) {
                     if (detourAng != 0.0) { detourAng = 0.0; winT = now; winBest = dist }
@@ -457,11 +542,16 @@ object BerryFarmFeature : Feature {
                             joyLogOn(JOY_DEBUG)
                             log("STALL_FIXED xy=" + curX + "," + curY + " after=" + (if (detourN == 0) "kick" else "detour " + DETOUR[detourN - 1].toInt()))
                             log(tag + " progress resumed dist=" + r1(dist))
+                            if (fixAng != 0.0) { addObstacle(stallX, stallY, stallHx, stallHy, fixAng); fixAng = 0.0 }
                         }
-                    } else if (now - winT > (if (!kicked && now - tStart > 2500L) 900L else 1500L)) {
+                    } else if (now - winT > (if (!kicked && now - tStart > 2500L) 900L else 800L)) {
                         if (!kicked) {
                             kicked = true
                             stalls++
+                            stallX = curX
+                            stallY = curY
+                            stallHx = dx
+                            stallHy = dy
                             log("STALL_AT xy=" + curX + "," + curY + " dir=" + r1(dx) + "," + r1(dy))
                             log(tag + " xy=" + curX + "," + curY + " dist=" + r1(dist) + " STALL kick")
                             joyLogOn(true)
@@ -481,6 +571,7 @@ object BerryFarmFeature : Feature {
                             return "no_progress"
                         }
                         detourAng = DETOUR[detourN]
+                        fixAng = detourAng
                         detourN++
                         detours++
                         detourUntil = now + 1200L
@@ -812,13 +903,70 @@ object BerryFarmFeature : Feature {
         var tgV = 0.0
         var tgT = 0L
         var haveTg = false
-        while (r.alive() && SystemClock.elapsedRealtime() - p0 < 4000L) {
+        // p113: запоминаем, где (в мировых координатах) лежали упавшие ягоды; если ягода пропала из вида, а мы на неё не наступали, идём к этому месту
+        val memX = ArrayList<Double>()
+        val memY = ArrayList<Double>()
+        val memC = ArrayList<Int>()
+        var memTrips = 0
+        var phaseLimit = 4000L
+        while (r.alive() && SystemClock.elapsedRealtime() - p0 < phaseLimit) {
             val ps = look()
             if (ps == null) { Thread.sleep(40L); continue }
             left = ps.size
+            if (r.haveXy) {
+                // ягоду, на которую уже наступили (мы в пределах 1,2 клетки), из памяти убираем
+                var k = memX.size - 1
+                while (k >= 0) {
+                    if (Math.hypot(memX[k] - r.curX, memY[k] - r.curY) <= 1.2) { memX.removeAt(k); memY.removeAt(k); memC.removeAt(k) }
+                    k--
+                }
+                for (c in ps) {
+                    val wx = r.curX + c.ux
+                    val wy = r.curY + c.uy
+                    var found = -1
+                    for (j in memX.indices) {
+                        if (Math.hypot(memX[j] - wx, memY[j] - wy) < 1.0) { found = j; break }
+                    }
+                    if (found >= 0) {
+                        memX[found] = wx
+                        memY[found] = wy
+                        memC[found] = memC[found] + 1
+                    } else {
+                        memX.add(wx)
+                        memY.add(wy)
+                        memC.add(1)
+                    }
+                }
+            }
             if (ps.isEmpty()) {
                 waits++
-                if (waits >= 3) break
+                if (waits >= 3) {
+                    var bj = -1
+                    var bdist = 1e9
+                    if (memTrips < 3 && r.haveXy) {
+                        for (j in memX.indices) {
+                            if (memC[j] < 2) continue
+                            val dj = Math.hypot(memX[j] - r.curX, memY[j] - r.curY)
+                            if (dj < bdist) { bdist = dj; bj = j }
+                        }
+                    }
+                    if (bj >= 0) {
+                        val mx = memX[bj]
+                        val my = memY[bj]
+                        memX.removeAt(bj)
+                        memY.removeAt(bj)
+                        memC.removeAt(bj)
+                        memTrips++
+                        phaseLimit += 2500L
+                        r.log("MEMO go=" + r.r1(mx) + "," + r.r1(my) + " from=" + r.curX + "," + r.curY + " d=" + r.r1(bdist) + " trip=" + memTrips)
+                        val gr = r.goTo(mx, my, 0.8, 2500L, "memo")
+                        r.joyLogOn(false)
+                        r.log("MEMO_RESULT " + gr + " xy=" + r.curX + "," + r.curY)
+                        waits = 0
+                        continue
+                    }
+                    break
+                }
                 Thread.sleep(100L)
                 continue
             }
@@ -873,11 +1021,12 @@ object BerryFarmFeature : Feature {
     private fun session(host: FeatureHost, acc: BotAccessibilityService, my: Int, w: Int, h: Int) {
         val r = Run(host, acc, w, h) { runId == my }
         acc.rollLog = { s: String -> r.log("  R " + s) }
+        r.loadObst()
         var why = "disabled"
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p111 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p113 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -909,7 +1058,6 @@ object BerryFarmFeature : Feature {
                 val tx = bushes[bi][0]
                 val ty = bushes[bi][1]
                 r.log("TARGET #" + (bi + 1) + " " + r.r1(tx) + "," + r.r1(ty) + " from=" + r.curX + "," + r.curY + " dist=" + r.r1(bd) + " visit=" + (visits + 1))
-                host.toast("Куст #" + (bi + 1) + ", расстояние " + bd.toInt())
                 r.scene("start")
                 val limit = Math.min(120000L, (bd / 6.0 * 2000.0).toLong() + 20000L)
                 r.approach = ""
@@ -930,7 +1078,13 @@ object BerryFarmFeature : Feature {
                 results.add("#" + (bi + 1) + "=" + cr)
                 r.log("TIME bush=#" + (bi + 1) + " walk_ms=" + walk + " step_ms=" + (r.stepMs - s0) + " pick_ms=" + (r.pickMs - p0) + " done_at=" + System.currentTimeMillis())
                 r.log("VISIT n=" + visits + " bush=#" + (bi + 1) + " world=" + r.r1(tx) + "," + r.r1(ty) + " result=" + cr + " ticks=" + r.ticks + " pngs=" + r.pngN + " ms=" + (SystemClock.elapsedRealtime() - r.t0))
-                save(host, r)
+                val st = r.saveThread
+                if (st == null || !st.isAlive) {
+                    val th = Thread { save(host, r) }
+                    th.isDaemon = true
+                    r.saveThread = th
+                    th.start()
+                }
             }
             if (runId == my) why = "done"
         } catch (e: Throwable) {
@@ -941,9 +1095,10 @@ object BerryFarmFeature : Feature {
             r.joyLogOn(false)
             try { r.pngThread?.join(4000L) } catch (_: Throwable) {}
             r.log("SUMMARY bushes=" + results.joinToString(",") + " picked=" + r.picked + " pushes=" + r.pushes + " stalls=" + r.stalls +
-                " kick_fixed=" + r.kickFixed + " repress=" + r.represses + " hinted=" + r.hinted + " still_kicks=" + r.stillKicks + " icons=" + r.pickups + " rolls=" + r.rolls + " overshoots=" + r.overshoots + " label_hits=" + r.labelHits + " detours=" + r.detours + " xy_losses=" + r.xyLosses + " xy_lost_ms=" + r.xyLostMs +
+                " kick_fixed=" + r.kickFixed + " repress=" + r.represses + " hinted=" + r.hinted + " obst=" + r.obst.size + " pre=" + r.preDetours + " still_kicks=" + r.stillKicks + " icons=" + r.pickups + " rolls=" + r.rolls + " overshoots=" + r.overshoots + " label_hits=" + r.labelHits + " detours=" + r.detours + " xy_losses=" + r.xyLosses + " xy_lost_ms=" + r.xyLostMs +
                 " walk_ms=" + r.walkMs + " step_ms=" + r.stepMs + " pick_ms=" + r.pickMs + " pngs=" + r.pngN)
             r.log("END why=" + why + " " + acc.joyStats())
+            try { r.saveThread?.join(3000L) } catch (_: Throwable) {}
             save(host, r)
             if (runId == my) host.toast("Тест окончен: " + why)
         }
