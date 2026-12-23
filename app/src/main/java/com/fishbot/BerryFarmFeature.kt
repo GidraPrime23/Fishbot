@@ -31,7 +31,7 @@ object BerryFarmFeature : Feature {
     private const val CELL_MS = 190.0
     private const val WALK_CPS = 5.1
     private const val LAG_MS = 300L
-    private const val SKIP_CELLS = 0.35
+    private const val SKIP_CELLS = 0.12
     private const val REPRESS_MS = 450L
     private const val MAX_VISITS = 5
     private const val STILL_FRAC = 0.5
@@ -816,12 +816,14 @@ object BerryFarmFeature : Feature {
         val cmdT = ArrayList<Long>()
         val cmdX = ArrayList<Double>()
         val cmdY = ArrayList<Double>()
+        val cmdH = ArrayList<Long>()   // p114: сколько мс команда удерживается
         fun send(dx: Double, dy: Double, hold: Long) {
             val len = Math.hypot(dx, dy)
             if (len < 1e-6) return
             cmdT.add(SystemClock.elapsedRealtime())
             cmdX.add(dx / len)
             cmdY.add(dy / len)
+            cmdH.add(hold)
             r.sendDir(dx, dy, hold)
         }
         // пробег в клетках по командам, действовавшим с from по to
@@ -830,7 +832,8 @@ object BerryFarmFeature : Feature {
             var y = 0.0
             for (i in cmdT.indices) {
                 val a = Math.max(cmdT[i], from)
-                val b = if (i + 1 < cmdT.size) Math.min(cmdT[i + 1], to) else to
+                var b = if (i + 1 < cmdT.size) Math.min(cmdT[i + 1], to) else to
+                b = Math.min(b, cmdT[i] + cmdH[i])   // p114: после окончания удержания команда уже не двигает
                 if (b > a) {
                     val cells = WALK_CPS * (b - a) / 1000.0
                     x += cmdX[i] * cells
@@ -903,6 +906,7 @@ object BerryFarmFeature : Feature {
         var tgV = 0.0
         var tgT = 0L
         var haveTg = false
+        var nearT = 0L
         // p113: запоминаем, где (в мировых координатах) лежали упавшие ягоды; если ягода пропала из вида, а мы на неё не наступали, идём к этому месту
         val memX = ArrayList<Double>()
         val memY = ArrayList<Double>()
@@ -940,7 +944,7 @@ object BerryFarmFeature : Feature {
             }
             if (ps.isEmpty()) {
                 waits++
-                if (waits >= 3) {
+                if (waits >= 2) {
                     var bj = -1
                     var bdist = 1e9
                     if (memTrips < 3 && r.haveXy) {
@@ -967,7 +971,7 @@ object BerryFarmFeature : Feature {
                     }
                     break
                 }
-                Thread.sleep(100L)
+                Thread.sleep(60L)
                 continue
             }
             waits = 0
@@ -994,14 +998,35 @@ object BerryFarmFeature : Feature {
             if (p == null) {
                 // все видимые кучи накроются текущим курсом: курс не меняем
                 r.log("STEER " + steps + " keep n=" + ps.size)
-                if (cmdT.isNotEmpty()) send(cmdX[cmdT.size - 1], cmdY[cmdT.size - 1], 350L)
+                acc.joyRelease()   // p114: накроемся текущим курсом: стоп, а не бег дальше
             } else {
                 tgU = p.ux
                 tgV = p.uy
                 tgT = nowS
                 haveTg = true
                 r.log("STEER " + steps + " ux=" + r.r1(p.ux) + " uy=" + r.r1(p.uy) + " d=" + r.r1(Math.hypot(p.ux, p.uy)) + " n=" + ps.size + " aim=" + r.r1(p.ux - m[0]) + "," + r.r1(p.uy - m[1]))
-                send(p.ux - m[0], p.uy - m[1], 350L)
+                val aimX = p.ux - m[0]
+                val aimY = p.uy - m[1]
+                val alen = Math.hypot(aimX, aimY)
+                if (Math.hypot(p.ux, p.uy) < 0.7) {
+                    if (nearT == 0L) {
+                        nearT = nowS
+                    } else if (nowS - nearT > 600L) {
+                        // ягода рядом, но не подбирается: короткий толчок прямо на неё
+                        r.log("NUDGE ux=" + r.r1(p.ux) + " uy=" + r.r1(p.uy))
+                        send(p.ux, p.uy, 220L)
+                        nearT = nowS
+                        Thread.sleep(40L)
+                        continue
+                    }
+                } else {
+                    nearT = 0L
+                }
+                if (alen < 0.12) {
+                    acc.joyRelease()
+                } else {
+                    send(aimX, aimY, Math.max(60L, Math.min(350L, (alen / WALK_CPS * 1000.0).toLong() + 40L)))
+                }
             }
             Thread.sleep(40L)
         }
@@ -1026,7 +1051,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p113 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p114 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -1042,6 +1067,11 @@ object BerryFarmFeature : Feature {
                     tries++
                     r.log("start xy=? " + r.failWhy)
                     if (tries == 10 || tries == 50) r.dump("startxy")
+                    if (tries >= 8 && r.failWhy.contains("MediaProjection")) {
+                        why = "no_capture"
+                        host.toast("Захват экрана не работает: перезапустите захват и запустите тест заново")
+                        return
+                    }
                     Thread.sleep(200)
                 }
                 if (runId != my) return
