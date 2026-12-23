@@ -900,145 +900,58 @@ object BerryFarmFeature : Feature {
             return ps
         }
         var left = -1
-        var waits = 0
         var steps = 0
-        var tgU = 0.0
-        var tgV = 0.0
-        var tgT = 0L
-        var haveTg = false
-        var nearT = 0L
-        var stuckU = 0.0
-        var stuckV = 0.0
-        // p113: запоминаем, где (в мировых координатах) лежали упавшие ягоды; если ягода пропала из вида, а мы на неё не наступали, идём к этому месту
-        val memX = ArrayList<Double>()
-        val memY = ArrayList<Double>()
-        val memC = ArrayList<Int>()
-        var memTrips = 0
-        var phaseLimit = 4000L
-        while (r.alive() && SystemClock.elapsedRealtime() - p0 < phaseLimit) {
+        var empties = 0
+        var rounds = 0
+        // p117: прямые пути: смотрим, строим маршрут по всем ягодам, бежим без подруливания, потом проверяем
+        while (r.alive() && SystemClock.elapsedRealtime() - p0 < 10000L) {
             val ps = look()
             if (ps == null) { Thread.sleep(40L); continue }
             left = ps.size
-            if (r.haveXy) {
-                // ягоду, на которую уже наступили (мы в пределах 1,2 клетки), из памяти убираем
-                var k = memX.size - 1
-                while (k >= 0) {
-                    if (Math.hypot(memX[k] - r.curX, memY[k] - r.curY) <= 1.2) { memX.removeAt(k); memY.removeAt(k); memC.removeAt(k) }
-                    k--
-                }
-                for (c in ps) {
-                    val wx = r.curX + c.ux
-                    val wy = r.curY + c.uy
-                    var found = -1
-                    for (j in memX.indices) {
-                        if (Math.hypot(memX[j] - wx, memY[j] - wy) < 1.0) { found = j; break }
-                    }
-                    if (found >= 0) {
-                        memX[found] = wx
-                        memY[found] = wy
-                        memC[found] = memC[found] + 1
-                    } else {
-                        memX.add(wx)
-                        memY.add(wy)
-                        memC.add(1)
-                    }
-                }
-            }
             if (ps.isEmpty()) {
-                waits++
-                if (waits >= 2) {
-                    var bj = -1
-                    var bdist = 1e9
-                    if (memTrips < 3 && r.haveXy) {
-                        for (j in memX.indices) {
-                            if (memC[j] < 2) continue
-                            val dj = Math.hypot(memX[j] - r.curX, memY[j] - r.curY)
-                            if (dj < bdist) { bdist = dj; bj = j }
-                        }
-                    }
-                    if (bj >= 0) {
-                        val mx = memX[bj]
-                        val my = memY[bj]
-                        memX.removeAt(bj)
-                        memY.removeAt(bj)
-                        memC.removeAt(bj)
-                        memTrips++
-                        phaseLimit += 2500L
-                        r.log("MEMO go=" + r.r1(mx) + "," + r.r1(my) + " from=" + r.curX + "," + r.curY + " d=" + r.r1(bdist) + " trip=" + memTrips)
-                        val gr = r.goTo(mx, my, 0.8, 2500L, "memo")
-                        r.joyLogOn(false)
-                        r.log("MEMO_RESULT " + gr + " xy=" + r.curX + "," + r.curY)
-                        waits = 0
-                        continue
-                    }
-                    break
-                }
-                Thread.sleep(60L)
+                // куст закрываем только после 3 пустых кадров и не раньше 0,9 с: вторая ягода могла ещё не показаться
+                empties++
+                if (empties >= 3 && SystemClock.elapsedRealtime() - p0 >= 900L) break
+                Thread.sleep(120L)
                 continue
             }
-            waits = 0
-            val nowS = SystemClock.elapsedRealtime()
-            // где окажемся, когда новая команда начнёт действовать
-            val m = moved(nowS - LAG_MS, nowS)
-            // где на этом кадре должна быть прошлая цель
-            var eu = 1e9
-            var ev = 1e9
-            if (haveTg) {
-                val done = moved(tgT - LAG_MS, nowS - LAG_MS)
-                eu = tgU - done[0]
-                ev = tgV - done[1]
-            }
-            // p115: держимся одной ягоды, пока она видна; другую берём только когда эта пропала
-            var p: Pile? = null
-            var best = 1.2
-            if (haveTg) {
-                for (c in ps) {
-                    val dd = Math.min(Math.hypot(c.ux - eu, c.uy - ev), Math.hypot(c.ux - tgU, c.uy - tgV))
-                    if (dd < best) { best = dd; p = c }
+            empties = 0
+            if (rounds >= 4 || SystemClock.elapsedRealtime() - p0 > 6000L) break
+            rounds++
+            // стоим и смотрим ещё два раза: объединяем кадры
+            acc.joyRelease()
+            Thread.sleep(LAG_MS + 60L)
+            val todo = ArrayList<DoubleArray>()
+            for (n in 0..1) {
+                val seen = look()
+                if (seen != null) {
+                    for (c in seen) if (todo.none { Math.hypot(it[0] - c.ux, it[1] - c.uy) < 0.6 }) todo.add(doubleArrayOf(c.ux, c.uy))
                 }
+                Thread.sleep(60L)
             }
-            if (p == null) {
-                best = 1e9
-                for (c in ps) {
-                    val dd = Math.hypot(c.ux - m[0], c.uy - m[1])
-                    if (dd < best) { best = dd; p = c }
-                }
-                nearT = 0L
+            if (todo.isEmpty()) continue
+            // px, py: где мы по расчёту относительно точки старта маршрута
+            var px = 0.0
+            var py = 0.0
+            while (todo.isNotEmpty() && r.alive()) {
+                var k = 0
+                for (i in todo.indices) if (Math.hypot(todo[i][0] - px, todo[i][1] - py) < Math.hypot(todo[k][0] - px, todo[k][1] - py)) k = i
+                val q = todo.removeAt(k)
+                var dx = q[0] - px
+                var dy = q[1] - py
+                var len = Math.hypot(dx, dy)
+                if (len < 0.05) { dx = 0.0; dy = 1.0; len = 1.0 }
+                val need = Math.hypot(q[0] - px, q[1] - py) + (if (todo.isEmpty()) 0.25 * rounds else 0.0)
+                val ms = Math.max(180L, (need / WALK_CPS * 1000.0).toLong())
+                steps++
+                r.log("LEG " + steps + " round=" + rounds + " ux=" + r.r1(dx) + " uy=" + r.r1(dy) + " ms=" + ms + " more=" + todo.size)
+                send(dx, dy, ms + 400L)
+                Thread.sleep(ms)
+                px += dx / len * WALK_CPS * ms / 1000.0
+                py += dy / len * WALK_CPS * ms / 1000.0
             }
-            steps++
-            if (p == null) {
-                // все видимые кучи накроются текущим курсом: курс не меняем
-                r.log("STEER " + steps + " keep n=" + ps.size)
-                acc.joyRelease()   // p114: накроемся текущим курсом: стоп, а не бег дальше
-            } else {
-                tgU = p.ux
-                tgV = p.uy
-                tgT = nowS
-                haveTg = true
-                r.log("STEER " + steps + " ux=" + r.r1(p.ux) + " uy=" + r.r1(p.uy) + " d=" + r.r1(Math.hypot(p.ux, p.uy)) + " n=" + ps.size + " aim=" + r.r1(p.ux - m[0]) + "," + r.r1(p.uy - m[1]))
-                val aimX = p.ux - m[0]
-                val aimY = p.uy - m[1]
-                val alen = Math.hypot(aimX, aimY)
-                // p115: ягода 400 мс не приближается и не отдаляется: длинный толчок прямо на неё
-                if (nearT == 0L || Math.hypot(p.ux - stuckU, p.uy - stuckV) > 0.25) {
-                    nearT = nowS
-                    stuckU = p.ux
-                    stuckV = p.uy
-                } else if (nowS - nearT > 400L) {
-                    r.log("NUDGE ux=" + r.r1(p.ux) + " uy=" + r.r1(p.uy))
-                    send(p.ux, p.uy, 450L)
-                    nearT = 0L
-                    Thread.sleep(300L)
-                    continue
-                }
-                if (alen < 0.12) {
-                    acc.joyRelease()
-                } else {
-                    // p115: пробегаем чуть дальше ягоды и не шлём толчки короче 180 мс
-                    send(aimX, aimY, Math.max(180L, Math.min(350L, ((alen + 0.4) / WALK_CPS * 1000.0).toLong())))
-                }
-            }
-            Thread.sleep(40L)
+            acc.joyRelease()
+            Thread.sleep(LAG_MS + 150L)
         }
         if (left != 0) acc.joyRelease()
         val g = r.pickups - pk0
@@ -1061,7 +974,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p116 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p117 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 2000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -1071,7 +984,7 @@ object BerryFarmFeature : Feature {
             acc.joyReset()
             val visited = BooleanArray(bushes.size)
             var visits = 0
-            r.log("HELPER p115 loaded n=" + BerryHelper.load(host.appContext()))
+            r.log("HELPER p117 loaded n=" + BerryHelper.load(host.appContext()))
             while (runId == my && visits < MAX_VISITS) {
                 var tries = 0
                 while (runId == my && !r.tick() && tries < START_TRIES) {
@@ -1093,7 +1006,7 @@ object BerryFarmFeature : Feature {
                 for (i in bushes.indices) {
                     if (visited[i]) continue
                     val d = Math.hypot(bushes[i][0] - r.curX, bushes[i][1] - r.curY)
-                    val cost = d + BerryHelper.penalty(bushes[i][0], bushes[i][1])
+                    val cost = d + BerryHelper.penalty(bushes[i][0], bushes[i][1], d)
                     if (cost < bcost) { bcost = cost; bd = d; bi = i }
                 }
                 if (bi < 0) { r.log("NO_MORE_BUSHES"); break }
@@ -1118,7 +1031,7 @@ object BerryFarmFeature : Feature {
                 r.log("ICONS bush=#" + (bi + 1) + " n=" + (r.pickups - pkv) + " max_px=" + r.iconMax + " result=" + cr)
                 r.iconMax = 0
                 visits++
-                r.log("HELPER bush=#" + (bi + 1) + " " + BerryHelper.record(host.appContext(), tx, ty, cr, walk))
+                r.log("HELPER bush=#" + (bi + 1) + " " + BerryHelper.record(host.appContext(), tx, ty, cr, walk, bd))
                 results.add("#" + (bi + 1) + "=" + cr)
                 r.log("TIME bush=#" + (bi + 1) + " walk_ms=" + walk + " step_ms=" + (r.stepMs - s0) + " pick_ms=" + (r.pickMs - p0) + " done_at=" + System.currentTimeMillis())
                 r.log("VISIT n=" + visits + " bush=#" + (bi + 1) + " world=" + r.r1(tx) + "," + r.r1(ty) + " result=" + cr + " ticks=" + r.ticks + " pngs=" + r.pngN + " ms=" + (SystemClock.elapsedRealtime() - r.t0))
