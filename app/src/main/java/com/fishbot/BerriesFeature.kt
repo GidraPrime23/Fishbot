@@ -110,14 +110,14 @@ object BerriesFeature : Feature {
     override fun onDisable(host: FeatureHost) {
         runId++
         if (!active) return
-        try { BotAccessibilityService.instance?.joyRelease() } catch (_: Throwable) {}
+        try { BotAccessibilityService.instance?.joyRelease() } catch (quiet: Throwable) { Quiet.note("BerriesFeature.kt:113", quiet) }
         finish(host, "disabled")
     }
 
     private fun finish(host: FeatureHost, why: String) {
-        try { FloatingService.panelPassThrough?.invoke(false) } catch (_: Throwable) {}
+        try { FloatingService.panelPassThrough?.invoke(false) } catch (quiet: Throwable) { Quiet.note("BerriesFeature.kt:118", quiet) }
         log("END why=" + why + " " + (BotAccessibilityService.instance?.joyStats() ?: "no_service"))
-        try { BotAccessibilityService.instance?.joyLog = null } catch (_: Throwable) {}
+        try { BotAccessibilityService.instance?.joyLog = null } catch (quiet: Throwable) { Quiet.note("BerriesFeature.kt:120", quiet) }
         saveLog(host)
         active = false
         if (why == "done") host.toast("Тест джойстика закончен. Запомните X/Y. Лог в «Загрузки»: fishbot_berries_*.txt")
@@ -133,6 +133,6 @@ object BerriesFeature : Feature {
             cv.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download")
             val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
-        } catch (_: Throwable) {}
+        } catch (quiet: Throwable) { Quiet.note("BerriesFeature.kt:136", quiet) }
     }
 }

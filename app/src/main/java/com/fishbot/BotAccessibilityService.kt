@@ -154,7 +154,7 @@ class BotAccessibilityService : AccessibilityService() {
     @Volatile var joyLog: ((String) -> Unit)? = null
 
     private fun jlog(s: String) {
-        try { joyLog?.invoke(s) } catch (_: Throwable) {}
+        try { joyLog?.invoke(s) } catch (quiet: Throwable) { Quiet.note("BotAccessibilityService.kt:157", quiet) }
     }
 
     fun joyStats(): String = "sent=$joySent done=$joyDone cancelled=$joyCancelled rejected=$joyRejected"
@@ -190,7 +190,7 @@ class BotAccessibilityService : AccessibilityService() {
     @Volatile var rollLog: ((String) -> Unit)? = null
     private fun rlog(s: String) {
         jlog(s)
-        try { rollLog?.invoke(s) } catch (_: Throwable) {}
+        try { rollLog?.invoke(s) } catch (quiet: Throwable) { Quiet.note("BotAccessibilityService.kt:193", quiet) }
     }
 
     @Volatile private var rollPending = false

@@ -36,6 +36,7 @@ object CrashGuard {
         if (installed) return
         installed = true
         val app = ctx.applicationContext
+        Quiet.app = app
         val old = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             dump(app, t, e)   // p94

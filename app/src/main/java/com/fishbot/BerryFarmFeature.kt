@@ -54,7 +54,7 @@ object BerryFarmFeature : Feature {
 
     override fun onDisable(host: FeatureHost) {
         runId++
-        try { BotAccessibilityService.instance?.joyRelease() } catch (_: Throwable) {}
+        try { BotAccessibilityService.instance?.joyRelease() } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:57", quiet) }
     }
 
     /** Красное пятно (упавшие ягоды): смещение от персонажа в клетках (ux вправо, uy вверх), число красных точек, размер рамки в px эталонного кадра. */
@@ -355,7 +355,7 @@ object BerryFarmFeature : Feature {
                 val sbo = StringBuilder()
                 for (o in obst) sbo.append(o[0]).append(',').append(o[1]).append(',').append(o[2]).append(',').append(o[3]).append(',').append(o[4]).append('\n')
                 java.io.File(host.appContext().filesDir, "fishbot_obstacles.txt").writeText(sbo.toString())
-            } catch (_: Throwable) {}
+            } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:358", quiet) }
         }
 
         fun loadObst() {
@@ -367,7 +367,7 @@ object BerryFarmFeature : Feature {
                         if (pp.size == 5) obst.add(doubleArrayOf(pp[0].toDouble(), pp[1].toDouble(), pp[2].toDouble(), pp[3].toDouble(), pp[4].toDouble()))
                     }
                 }
-            } catch (_: Throwable) {}
+            } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:370", quiet) }
             log("OBST loaded n=" + obst.size)
         }
 
@@ -907,6 +907,8 @@ object BerryFarmFeature : Feature {
         var tgT = 0L
         var haveTg = false
         var nearT = 0L
+        var stuckU = 0.0
+        var stuckV = 0.0
         // p113: запоминаем, где (в мировых координатах) лежали упавшие ягоды; если ягода пропала из вида, а мы на неё не наступали, идём к этому месту
         val memX = ArrayList<Double>()
         val memY = ArrayList<Double>()
@@ -986,13 +988,22 @@ object BerryFarmFeature : Feature {
                 eu = tgU - done[0]
                 ev = tgV - done[1]
             }
+            // p115: держимся одной ягоды, пока она видна; другую берём только когда эта пропала
             var p: Pile? = null
-            var best = 1e9
-            for (c in ps) {
-                var dd = Math.hypot(c.ux - m[0], c.uy - m[1])
-                if (dd < SKIP_CELLS) continue
-                if (Math.hypot(c.ux - eu, c.uy - ev) < 0.9) dd -= 0.5
-                if (dd < best) { best = dd; p = c }
+            var best = 1.2
+            if (haveTg) {
+                for (c in ps) {
+                    val dd = Math.min(Math.hypot(c.ux - eu, c.uy - ev), Math.hypot(c.ux - tgU, c.uy - tgV))
+                    if (dd < best) { best = dd; p = c }
+                }
+            }
+            if (p == null) {
+                best = 1e9
+                for (c in ps) {
+                    val dd = Math.hypot(c.ux - m[0], c.uy - m[1])
+                    if (dd < best) { best = dd; p = c }
+                }
+                nearT = 0L
             }
             steps++
             if (p == null) {
@@ -1008,24 +1019,23 @@ object BerryFarmFeature : Feature {
                 val aimX = p.ux - m[0]
                 val aimY = p.uy - m[1]
                 val alen = Math.hypot(aimX, aimY)
-                if (Math.hypot(p.ux, p.uy) < 0.7) {
-                    if (nearT == 0L) {
-                        nearT = nowS
-                    } else if (nowS - nearT > 600L) {
-                        // ягода рядом, но не подбирается: короткий толчок прямо на неё
-                        r.log("NUDGE ux=" + r.r1(p.ux) + " uy=" + r.r1(p.uy))
-                        send(p.ux, p.uy, 220L)
-                        nearT = nowS
-                        Thread.sleep(40L)
-                        continue
-                    }
-                } else {
+                // p115: ягода 400 мс не приближается и не отдаляется: длинный толчок прямо на неё
+                if (nearT == 0L || Math.hypot(p.ux - stuckU, p.uy - stuckV) > 0.25) {
+                    nearT = nowS
+                    stuckU = p.ux
+                    stuckV = p.uy
+                } else if (nowS - nearT > 400L) {
+                    r.log("NUDGE ux=" + r.r1(p.ux) + " uy=" + r.r1(p.uy))
+                    send(p.ux, p.uy, 450L)
                     nearT = 0L
+                    Thread.sleep(300L)
+                    continue
                 }
                 if (alen < 0.12) {
                     acc.joyRelease()
                 } else {
-                    send(aimX, aimY, Math.max(60L, Math.min(350L, (alen / WALK_CPS * 1000.0).toLong() + 40L)))
+                    // p115: пробегаем чуть дальше ягоды и не шлём толчки короче 180 мс
+                    send(aimX, aimY, Math.max(180L, Math.min(350L, ((alen + 0.4) / WALK_CPS * 1000.0).toLong())))
                 }
             }
             Thread.sleep(40L)
@@ -1051,9 +1061,9 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p114 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p115 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
-            while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 8000L) Thread.sleep(50)
+            while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 2000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
             r.log("BUSHES n=" + bushes.size)
             for (i in bushes.indices) r.log("  #" + (i + 1) + " " + r.r1(bushes[i][0]) + "," + r.r1(bushes[i][1]))
@@ -1061,6 +1071,7 @@ object BerryFarmFeature : Feature {
             acc.joyReset()
             val visited = BooleanArray(bushes.size)
             var visits = 0
+            r.log("HELPER p115 loaded n=" + BerryHelper.load(host.appContext()))
             while (runId == my && visits < MAX_VISITS) {
                 var tries = 0
                 while (runId == my && !r.tick() && tries < START_TRIES) {
@@ -1078,10 +1089,12 @@ object BerryFarmFeature : Feature {
                 if (!r.haveXy) { why = if (visits == 0) "no_xy_at_start" else "no_xy_between"; return }
                 var bd = 1e9
                 var bi = -1
+                var bcost = 1e9
                 for (i in bushes.indices) {
                     if (visited[i]) continue
                     val d = Math.hypot(bushes[i][0] - r.curX, bushes[i][1] - r.curY)
-                    if (d < bd) { bd = d; bi = i }
+                    val cost = d + BerryHelper.penalty(bushes[i][0], bushes[i][1])
+                    if (cost < bcost) { bcost = cost; bd = d; bi = i }
                 }
                 if (bi < 0) { r.log("NO_MORE_BUSHES"); break }
                 visited[bi] = true
@@ -1105,6 +1118,7 @@ object BerryFarmFeature : Feature {
                 r.log("ICONS bush=#" + (bi + 1) + " n=" + (r.pickups - pkv) + " max_px=" + r.iconMax + " result=" + cr)
                 r.iconMax = 0
                 visits++
+                r.log("HELPER bush=#" + (bi + 1) + " " + BerryHelper.record(host.appContext(), tx, ty, cr, walk))
                 results.add("#" + (bi + 1) + "=" + cr)
                 r.log("TIME bush=#" + (bi + 1) + " walk_ms=" + walk + " step_ms=" + (r.stepMs - s0) + " pick_ms=" + (r.pickMs - p0) + " done_at=" + System.currentTimeMillis())
                 r.log("VISIT n=" + visits + " bush=#" + (bi + 1) + " world=" + r.r1(tx) + "," + r.r1(ty) + " result=" + cr + " ticks=" + r.ticks + " pngs=" + r.pngN + " ms=" + (SystemClock.elapsedRealtime() - r.t0))
@@ -1123,12 +1137,12 @@ object BerryFarmFeature : Feature {
         } finally {
             if (runId == my) acc.joyRelease()
             r.joyLogOn(false)
-            try { r.pngThread?.join(4000L) } catch (_: Throwable) {}
+            try { r.pngThread?.join(4000L) } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:1126", quiet) }
             r.log("SUMMARY bushes=" + results.joinToString(",") + " picked=" + r.picked + " pushes=" + r.pushes + " stalls=" + r.stalls +
                 " kick_fixed=" + r.kickFixed + " repress=" + r.represses + " hinted=" + r.hinted + " obst=" + r.obst.size + " pre=" + r.preDetours + " still_kicks=" + r.stillKicks + " icons=" + r.pickups + " rolls=" + r.rolls + " overshoots=" + r.overshoots + " label_hits=" + r.labelHits + " detours=" + r.detours + " xy_losses=" + r.xyLosses + " xy_lost_ms=" + r.xyLostMs +
                 " walk_ms=" + r.walkMs + " step_ms=" + r.stepMs + " pick_ms=" + r.pickMs + " pngs=" + r.pngN)
             r.log("END why=" + why + " " + acc.joyStats())
-            try { r.saveThread?.join(3000L) } catch (_: Throwable) {}
+            try { r.saveThread?.join(3000L) } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:1131", quiet) }
             save(host, r)
             if (runId == my) host.toast("Тест окончен: " + why)
         }
@@ -1150,6 +1164,6 @@ object BerryFarmFeature : Feature {
             }
             val text = synchronized(r.sb) { r.sb.toString() }
             ctx.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-        } catch (_: Throwable) {}
+        } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:1153", quiet) }
     }
 }

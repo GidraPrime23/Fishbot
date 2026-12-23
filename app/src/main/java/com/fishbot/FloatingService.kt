@@ -93,14 +93,14 @@ class FloatingService : Service() {
 
     override fun onDestroy() {
         running = false
-        try { BotAccessibilityService.instance?.setHold(false, 0f, 0f) } catch (_: Throwable) {}
-        try { loop?.stop("service") } catch (_: Throwable) {}
+        try { BotAccessibilityService.instance?.setHold(false, 0f, 0f) } catch (quiet: Throwable) { Quiet.note("FloatingService.kt:96", quiet) }
+        try { loop?.stop("service") } catch (quiet: Throwable) { Quiet.note("FloatingService.kt:97", quiet) }
         panelPassThrough = null
-        try { root?.let { wm.removeView(it) } } catch (_: Exception) {}
-        try { calibView?.let { wm.removeView(it) } } catch (_: Exception) {}
-        try { menuBtn?.let { wm.removeView(it) } } catch (_: Exception) {}
-        try { menuCard?.let { wm.removeView(it) } } catch (_: Exception) {}
-        try { grabber?.release() } catch (_: Throwable) {}
+        try { root?.let { wm.removeView(it) } } catch (quiet: Exception) { Quiet.note("FloatingService.kt:99", quiet) }
+        try { calibView?.let { wm.removeView(it) } } catch (quiet: Exception) { Quiet.note("FloatingService.kt:100", quiet) }
+        try { menuBtn?.let { wm.removeView(it) } } catch (quiet: Exception) { Quiet.note("FloatingService.kt:101", quiet) }
+        try { menuCard?.let { wm.removeView(it) } } catch (quiet: Exception) { Quiet.note("FloatingService.kt:102", quiet) }
+        try { grabber?.release() } catch (quiet: Throwable) { Quiet.note("FloatingService.kt:103", quiet) }
         super.onDestroy()
     }
 
@@ -190,7 +190,7 @@ class FloatingService : Service() {
                     val f = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                     lp.flags = if (on) (lp.flags or f) else (lp.flags and f.inv())
                     wm.updateViewLayout(panel, lp)
-                } catch (_: Exception) {}
+                } catch (quiet: Exception) { Quiet.note("FloatingService.kt:193", quiet) }
             }
         }
         root = panel
@@ -212,7 +212,7 @@ class FloatingService : Service() {
         val fy = clampMenuY(sp.getFloat("my", 0.07f), h, lp.height)
         lp.x = (fx * w).toInt() - lp.width / 2
         lp.y = (fy * h).toInt() - lp.height / 2
-        try { wm.updateViewLayout(b, lp) } catch (_: Exception) {}
+        try { wm.updateViewLayout(b, lp) } catch (quiet: Exception) { Quiet.note("FloatingService.kt:215", quiet) }
     }
 
     /** Центр кнопки по вертикали: в полосе 0.03-0.10 H и так, чтобы кнопка целиком влезала на экран. */
@@ -258,7 +258,7 @@ class FloatingService : Service() {
                                 val cy = clampMenuY((sy + dy + lp.height / 2f) / ch, ch, lp.height)
                                 lp.x = (cx * cw).toInt() - lp.width / 2
                                 lp.y = (cy * ch).toInt() - lp.height / 2
-                                try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
+                                try { wm.updateViewLayout(v, lp) } catch (quiet: Exception) { Quiet.note("FloatingService.kt:261", quiet) }
                             }
                         }
                         MotionEvent.ACTION_UP -> {
@@ -286,10 +286,10 @@ class FloatingService : Service() {
                         val f = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         lp.flags = if (on) (lp.flags or f) else (lp.flags and f.inv())
                         wm.updateViewLayout(btn, lp)
-                    } catch (_: Exception) {}
+                    } catch (quiet: Exception) { Quiet.note("FloatingService.kt:289", quiet) }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (quiet: Exception) { Quiet.note("FloatingService.kt:292", quiet) }
     }
 
     private fun openMenu() {
@@ -340,7 +340,7 @@ class FloatingService : Service() {
         try {
             wm.addView(card, lp)
             menuCard = card
-        } catch (_: Exception) {}
+        } catch (quiet: Exception) { Quiet.note("FloatingService.kt:343", quiet) }
     }
 
     // ---- реестр функций (этап 2a). Ключ сохранения у рыбалки прежний "fishOn", чтобы галочка не сбросилась.
@@ -354,12 +354,12 @@ class FloatingService : Service() {
     // снять галочку = сначала остановить работу, потом спрятать панель; поставить = показать панель
     private fun setFeature(f: Feature, on: Boolean) {
         if (on) f.onEnable(featureHost) else f.onDisable(featureHost)
-        try { menuPrefs().edit().putBoolean(featureKey(f), on).apply() } catch (_: Exception) {}
+        try { menuPrefs().edit().putBoolean(featureKey(f), on).apply() } catch (quiet: Exception) { Quiet.note("FloatingService.kt:357", quiet) }
     }
 
     private val featureHost = object : FeatureHost {
         override fun setPanelVisible(visible: Boolean) {
-            try { root?.visibility = if (visible) View.VISIBLE else View.GONE } catch (_: Exception) {}
+            try { root?.visibility = if (visible) View.VISIBLE else View.GONE } catch (quiet: Exception) { Quiet.note("FloatingService.kt:362", quiet) }
         }
         override fun stopWork() { if (loop?.active == true) pause() }
         override fun isWorking(): Boolean = loop?.active == true
@@ -386,7 +386,7 @@ class FloatingService : Service() {
         override fun appContext(): Context = applicationContext
         override fun screenSize(): Pair<Int, Int> = realSize()
         override fun toast(msg: String) {
-            ui.post { try { Toast.makeText(this@FloatingService, msg, Toast.LENGTH_LONG).show() } catch (_: Exception) {} }
+            ui.post { try { Toast.makeText(this@FloatingService, msg, Toast.LENGTH_LONG).show() } catch (quiet: Exception) { Quiet.note("FloatingService.kt:389", quiet) } }
         }
         override fun marker(x: Int, y: Int, color: Int) {
             ui.post { this@FloatingService.marker(x, y, color) }
@@ -394,7 +394,7 @@ class FloatingService : Service() {
     }
 
     private fun closeMenu() {
-        try { menuCard?.let { wm.removeView(it) } } catch (_: Exception) {}
+        try { menuCard?.let { wm.removeView(it) } } catch (quiet: Exception) { Quiet.note("FloatingService.kt:397", quiet) }
         menuCard = null
     }
 
@@ -430,8 +430,8 @@ class FloatingService : Service() {
         }
         try {
             wm.addView(v, lp)
-            ui.postDelayed({ try { wm.removeView(v) } catch (_: Exception) {} }, 900)
-        } catch (_: Exception) {}
+            ui.postDelayed({ try { wm.removeView(v) } catch (quiet: Exception) { Quiet.note("FloatingService.kt:433", quiet) } }, 900)
+        } catch (quiet: Exception) { Quiet.note("FloatingService.kt:434", quiet) }
     }
 
     /** Проверка без запуска бота: один тап по сохранённой точке + зелёный кружок. */
@@ -496,8 +496,8 @@ class FloatingService : Service() {
         try {
             val r = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
             r.play()
-            ui.postDelayed({ try { r.stop() } catch (_: Exception) {} }, 6000)
-        } catch (_: Exception) {}
+            ui.postDelayed({ try { r.stop() } catch (quiet: Exception) { Quiet.note("FloatingService.kt:499", quiet) } }, 6000)
+        } catch (quiet: Exception) { Quiet.note("FloatingService.kt:500", quiet) }
     }
 
     // ----------------------------------------------------------------- калибровка
@@ -527,7 +527,7 @@ class FloatingService : Service() {
                     setState("кнопка: ${e.rawX.toInt()},${e.rawY.toInt()} из ${dm.widthPixels}×${dm.heightPixels}")
                     marker(e.rawX.toInt(), e.rawY.toInt(), Color.CYAN)
                 }
-                try { wm.removeView(v) } catch (_: Exception) {}
+                try { wm.removeView(v) } catch (quiet: Exception) { Quiet.note("FloatingService.kt:530", quiet) }
                 calibView = null
             }
             true

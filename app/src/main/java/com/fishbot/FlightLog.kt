@@ -36,8 +36,7 @@ object FlightLog {
             val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray()) }
             prune(ctx, 50)
-        } catch (e: Throwable) {
-        }
+        } catch (quiet: Throwable) { Quiet.note("FlightLog.kt:39", quiet) }
     }
 
     // оставляет последние keep файлов fishbot_log_*.csv; ошибки не влияют на работу бота
@@ -60,7 +59,6 @@ object FlightLog {
             for (i in keep until found.size) {
                 ctx.contentResolver.delete(found[i].second, null, null)
             }
-        } catch (e: Throwable) {
-        }
+        } catch (quiet: Throwable) { Quiet.note("FlightLog.kt:63", quiet) }
     }
 }

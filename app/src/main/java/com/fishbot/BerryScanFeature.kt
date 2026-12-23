@@ -315,7 +315,7 @@ object BerryScanFeature : Feature {
                 out.add(SceneItem("EMPTY", wx, wy, "c=" + e.cx + "," + e.cy + " box=" + e.x0 + "," + e.y0 + "," + e.w + "," + e.h +
                     " cells=" + e.cells + " rim=" + e.rim + " red=" + e.red + " off_units=" + r1(ux) + "," + r1(uy)))
             }
-        } catch (_: Throwable) {}
+        } catch (quiet: Throwable) { Quiet.note("BerryScanFeature.kt:318", quiet) }
         return out
     }
 
@@ -506,7 +506,7 @@ object BerryScanFeature : Feature {
                                     " cells=" + e.cells + " rim=" + e.rim + " red=" + e.red + " world=" + (if (haveXy) r1(ewx) + "," + r1(ewy) else "?"))
                             }
                         }
-                    } catch (_: Throwable) {}
+                    } catch (quiet: Throwable) { Quiet.note("BerryScanFeature.kt:509", quiet) }
                     var shownR = 0
                     for (c in cands) {
                         if (c.why == "ok" || c.why == "drop" || c.red < 10) continue
@@ -531,7 +531,7 @@ object BerryScanFeature : Feature {
                                 System.arraycopy(f.px, (cy0 + yy) * f.w + cx0, sp, (fi * ch + yy) * cw, cw)
                             }
                         }
-                    } catch (_: Throwable) {}
+                    } catch (quiet: Throwable) { Quiet.note("BerryScanFeature.kt:534", quiet) }
                     if (saved < MAX_PNG && (fi == 0 || (kept.isNotEmpty() && fi - lastPng >= 3))) {
                         saved++
                         lastPng = fi
@@ -840,7 +840,7 @@ object BerryScanFeature : Feature {
                 if (p.size < 5) continue
                 out.add(Saved(p[0].toDouble(), p[1].toDouble(), p[2].toInt(), p[3].toInt(), p[4].toLong()))
             }
-        } catch (_: Throwable) {}
+        } catch (quiet: Throwable) { Quiet.note("BerryScanFeature.kt:843", quiet) }
         return out
     }
 
@@ -1242,6 +1242,6 @@ object BerryScanFeature : Feature {
             cv.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download")
             val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(sb.toString().toByteArray(Charsets.UTF_8)) }
-        } catch (_: Throwable) {}
+        } catch (quiet: Throwable) { Quiet.note("BerryScanFeature.kt:1245", quiet) }
     }
 }
