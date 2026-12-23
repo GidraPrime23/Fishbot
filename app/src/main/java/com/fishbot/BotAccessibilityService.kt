@@ -186,6 +186,22 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** p116: полный стоп после теста: отпустить, затем новое касание в центре джойстика сбрасывает зависший палец. */
+    fun joyStop() {
+        joyRelease()
+        main.postDelayed({
+            joyStroke = null
+            joyOpen = false
+            joyInFlight = false
+            if (joyAx > 0f && !joyWant) {
+                val p = Path()
+                p.moveTo(joyAx, joyAy)
+                val ok = dispatchGesture(GestureDescription.Builder().addStroke(StrokeDescription(p, 0L, 60L, false)).build(), null, null)
+                jlog("joy_stop tap ok=$ok")
+            }
+        }, 300L)
+    }
+
     // ---- p103: кувырок. Касание кнопки идёт вторым пальцем в ближайшем штрихе джойстика ----
     @Volatile var rollLog: ((String) -> Unit)? = null
     private fun rlog(s: String) {

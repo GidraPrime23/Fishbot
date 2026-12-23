@@ -54,7 +54,7 @@ object BerryFarmFeature : Feature {
 
     override fun onDisable(host: FeatureHost) {
         runId++
-        try { BotAccessibilityService.instance?.joyRelease() } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:57", quiet) }
+        try { BotAccessibilityService.instance?.joyStop() } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:57", quiet) }
     }
 
     /** Красное пятно (упавшие ягоды): смещение от персонажа в клетках (ux вправо, uy вверх), число красных точек, размер рамки в px эталонного кадра. */
@@ -866,9 +866,9 @@ object BerryFarmFeature : Feature {
             }
             // целимся в куст так, как он виден на экране; если он под персонажем, бежим дальше прежним курсом
             val b = bush
-            var dx = if (b != null && r.haveXy) b.wx - r.curX else (r.lastEx - r.ax).toDouble()
-            var dy = if (b != null && r.haveXy) b.wy - r.curY else (r.ay - r.lastEy).toDouble()
-            var d = if (b != null && r.haveXy) Math.hypot(dx, dy) else 0.3
+            var dx = if (b != null && r.haveXy) b.wx - r.curX else if (r.haveXy) tx - r.curX else (r.lastEx - r.ax).toDouble()
+            var dy = if (b != null && r.haveXy) b.wy - r.curY else if (r.haveXy) ty - r.curY else (r.ay - r.lastEy).toDouble()
+            var d = if (b != null && r.haveXy) Math.hypot(dx, dy) else if (r.haveXy) Math.hypot(dx, dy).coerceIn(0.3, 2.0) else 0.3
             if (Math.hypot(dx, dy) < 0.2) { dx = 0.0; dy = 1.0; d = 0.3 }
             val ms = ((d + 0.8) * CELL_MS).toLong()
             r.log("PASS " + pass + " xy=" + r.curX + "," + r.curY + " aim=" + r.r1(dx) + "," + r.r1(dy) + " ms=" + ms)
@@ -1061,7 +1061,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p115 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p116 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 2000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -1135,7 +1135,11 @@ object BerryFarmFeature : Feature {
             why = "error"
             r.log("ERROR " + e)
         } finally {
-            if (runId == my) acc.joyRelease()
+            if (runId == my) {
+                r.joyLogOn(true)
+                acc.joyStop()
+                SystemClock.sleep(600L)
+            }
             r.joyLogOn(false)
             try { r.pngThread?.join(4000L) } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:1126", quiet) }
             r.log("SUMMARY bushes=" + results.joinToString(",") + " picked=" + r.picked + " pushes=" + r.pushes + " stalls=" + r.stalls +
