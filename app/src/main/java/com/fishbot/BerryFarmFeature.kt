@@ -483,18 +483,19 @@ object BerryFarmFeature : Feature {
                 }
                 // координаты целые и на бегу меняются каждые ~0,3 с: замерли, значит джойстик не действует
                 if (moveT == 0L || curX != mvX || curY != mvY) {
+                    if (moveT != 0L) BerryHelper.sample(curX, curY, now, now - moveT)
                     moveT = if (moveT == 0L) now + 400L else now
                     mvX = curX
                     mvY = curY
                     repressed = false
-                } else if (!repressed && now - moveT > REPRESS_MS) {
+                } else if (!repressed && now - moveT > BerryHelper.repressMs()) {
                     repressed = true
                     represses++
                     log("REPRESS xy=" + curX + "," + curY + " still_ms=" + (now - moveT))
                     acc.joyRelease()
                     Thread.sleep(150L)
                     continue
-                } else if (repressed && !kicked && now >= detourUntil && detourN < DETOUR.size && now - moveT > 2 * REPRESS_MS + 150L) {
+                } else if (repressed && !kicked && now >= detourUntil && detourN < DETOUR.size && now - moveT > 2 * BerryHelper.repressMs() + 150L) {
                     // p113: после перенажатия всё равно стоим: сразу объезд, не ждём «kick»
                     kicked = true
                     stalls++
@@ -837,7 +838,7 @@ object BerryFarmFeature : Feature {
                 var b = if (i + 1 < cmdT.size) Math.min(cmdT[i + 1], to) else to
                 b = Math.min(b, cmdT[i] + cmdH[i])   // p114: после окончания удержания команда уже не двигает
                 if (b > a) {
-                    val cells = WALK_CPS * (b - a) / 1000.0
+                    val cells = BerryHelper.walkCps() * (b - a) / 1000.0
                     x += cmdX[i] * cells
                     y += cmdY[i] * cells
                 }
@@ -917,7 +918,7 @@ object BerryFarmFeature : Feature {
                 // куст закрываем только после 3 пустых кадров и не раньше 0,9 с: вторая ягода могла ещё не показаться
                 empties++
                 if (empties >= 3 && SystemClock.elapsedRealtime() - p0 >= 900L) {
-                    if (sideChecked) break
+                    if (sideChecked || seenRed) break   // p119: ягоды видели и прошли по ним: не перепроверяем
                     // p118: под персонажем ягод не видно: шаг вбок и ещё один взгляд
                     sideChecked = true
                     r.log("SIDE_CHECK dir=" + side.toInt())
@@ -943,7 +944,7 @@ object BerryFarmFeature : Feature {
             for (n in 0..1) {
                 val seen = look()
                 if (seen != null) {
-                    for (c in seen) if (todo.none { Math.hypot(it[0] - c.ux, it[1] - c.uy) < 0.6 }) todo.add(doubleArrayOf(c.ux, c.uy + 1.0))   // p118: подбирают ноги, они на клетку ниже центра
+                    for (c in seen) if (todo.none { Math.hypot(it[0] - c.ux, it[1] - (c.uy + 1.0)) < 0.6 }) todo.add(doubleArrayOf(c.ux, c.uy + 1.0))   // p118: подбирают ноги, они на клетку ниже центра
                 }
                 Thread.sleep(60L)
             }
@@ -960,13 +961,13 @@ object BerryFarmFeature : Feature {
                 var len = Math.hypot(dx, dy)
                 if (len < 0.05) { dx = 0.0; dy = 1.0; len = 1.0 }
                 val need = Math.hypot(q[0] - px, q[1] - py) + (if (todo.isEmpty()) 0.25 * rounds else 0.0)
-                val ms = Math.max(100L, (need / WALK_CPS * 1000.0).toLong())
+                val ms = Math.max(100L, (need / BerryHelper.walkCps() * 1000.0).toLong())
                 steps++
                 r.log("LEG " + steps + " round=" + rounds + " ux=" + r.r1(dx) + " uy=" + r.r1(dy) + " ms=" + ms + " more=" + todo.size)
                 send(dx, dy, ms + 400L)
                 Thread.sleep(ms)
-                px += dx / len * WALK_CPS * ms / 1000.0
-                py += dy / len * WALK_CPS * ms / 1000.0
+                px += dx / len * BerryHelper.walkCps() * ms / 1000.0
+                py += dy / len * BerryHelper.walkCps() * ms / 1000.0
             }
             acc.joyRelease()
             Thread.sleep(LAG_MS + 150L)
@@ -996,7 +997,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p118 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p119 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 2000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -1006,7 +1007,7 @@ object BerryFarmFeature : Feature {
             acc.joyReset()
             val visited = BooleanArray(bushes.size)
             var visits = 0
-            r.log("HELPER p117 loaded n=" + BerryHelper.load(host.appContext()))
+            r.log("HELPER p119 loaded n=" + BerryHelper.load(host.appContext()) + " " + BerryHelper.learned())
             while (runId == my && visits < MAX_VISITS) {
                 var tries = 0
                 while (runId == my && !r.tick() && tries < START_TRIES) {
