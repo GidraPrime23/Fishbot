@@ -341,10 +341,12 @@ object BerryFarmFeature : Feature {
         }
 
         fun sendDir(dx: Double, dy: Double, hold: Long) {
-            val len = Math.hypot(dx, dy)
+            // p118: джойстик задаёт угол на экране, клетка 57x37 px: вертикаль сжимаем
+            val sy = dy * 37.0 / 57.0
+            val len = Math.hypot(dx, sy)
             if (len < 1e-6) return
             val ex = ax + (dx / len).toFloat() * travel
-            val ey = ay - (dy / len).toFloat() * travel
+            val ey = ay - (sy / len).toFloat() * travel
             lastEx = ex
             lastEy = ey
             acc.joyMove(ax, ay, ex, ey, 2, hold)
@@ -442,7 +444,7 @@ object BerryFarmFeature : Feature {
                         if (miss == 20 || miss == 40 || stillN >= STILL_TICKS) {
                             // долго вслепую без возврата X/Y: возможно, упёрлись; один шаг вбок (второй раз в другую сторону)
                             val bx = (lastEx - ax).toDouble()
-                            val by = (ay - lastEy).toDouble()
+                            val by = (ay - lastEy).toDouble() * 57.0 / 37.0
                             val sg = if ((kickN++ % 2) == 0) 1.0 else -1.0
                             val keepX = lastEx
                             val keepY = lastEy
@@ -867,7 +869,7 @@ object BerryFarmFeature : Feature {
             // целимся в куст так, как он виден на экране; если он под персонажем, бежим дальше прежним курсом
             val b = bush
             var dx = if (b != null && r.haveXy) b.wx - r.curX else if (r.haveXy) tx - r.curX else (r.lastEx - r.ax).toDouble()
-            var dy = if (b != null && r.haveXy) b.wy - r.curY else if (r.haveXy) ty - r.curY else (r.ay - r.lastEy).toDouble()
+            var dy = if (b != null && r.haveXy) b.wy - r.curY else if (r.haveXy) ty - r.curY else (r.ay - r.lastEy).toDouble() * 57.0 / 37.0
             var d = if (b != null && r.haveXy) Math.hypot(dx, dy) else if (r.haveXy) Math.hypot(dx, dy).coerceIn(0.3, 2.0) else 0.3
             if (Math.hypot(dx, dy) < 0.2) { dx = 0.0; dy = 1.0; d = 0.3 }
             val ms = ((d + 0.8) * CELL_MS).toLong()
@@ -895,7 +897,8 @@ object BerryFarmFeature : Feature {
             r.tick()
             val f = r.frame ?: return null
             // ягоды дальше 2,6 клетки от куста не берём: это чужие
-            val ps = r.nearPiles(f, false, tx, ty).filter { Math.hypot(r.curX + it.ux - tx, r.curY + it.uy - ty) <= (if (r.haveXy) 2.6 else 3.4) }
+            // p118: коробки добычи (почти квадратные и высокие) не берём
+            val ps = r.nearPiles(f, false, tx, ty).filter { Math.hypot(r.curX + it.ux - tx, r.curY + it.uy - ty) <= (if (r.haveXy) 3.2 else 3.6) && !(it.bh >= 24 && it.bw <= 28) }
             if (ps.isNotEmpty()) seenRed = true
             return ps
         }
@@ -903,21 +906,36 @@ object BerryFarmFeature : Feature {
         var steps = 0
         var empties = 0
         var rounds = 0
+        var sideChecked = false
+        var side = 1.0
         // p117: прямые пути: смотрим, строим маршрут по всем ягодам, бежим без подруливания, потом проверяем
-        while (r.alive() && SystemClock.elapsedRealtime() - p0 < 10000L) {
+        while (r.alive() && SystemClock.elapsedRealtime() - p0 < 12000L) {
             val ps = look()
             if (ps == null) { Thread.sleep(40L); continue }
             left = ps.size
             if (ps.isEmpty()) {
                 // куст закрываем только после 3 пустых кадров и не раньше 0,9 с: вторая ягода могла ещё не показаться
                 empties++
-                if (empties >= 3 && SystemClock.elapsedRealtime() - p0 >= 900L) break
+                if (empties >= 3 && SystemClock.elapsedRealtime() - p0 >= 900L) {
+                    if (sideChecked) break
+                    // p118: под персонажем ягод не видно: шаг вбок и ещё один взгляд
+                    sideChecked = true
+                    r.log("SIDE_CHECK dir=" + side.toInt())
+                    send(side, 0.0, 700L)
+                    Thread.sleep(300L)
+                    acc.joyRelease()
+                    Thread.sleep(LAG_MS + 150L)
+                    side = -side
+                    empties = 0
+                    continue
+                }
                 Thread.sleep(120L)
                 continue
             }
             empties = 0
-            if (rounds >= 4 || SystemClock.elapsedRealtime() - p0 > 6000L) break
+            if (rounds >= 4 || SystemClock.elapsedRealtime() - p0 > 8000L) break
             rounds++
+            sideChecked = false
             // стоим и смотрим ещё два раза: объединяем кадры
             acc.joyRelease()
             Thread.sleep(LAG_MS + 60L)
@@ -925,7 +943,7 @@ object BerryFarmFeature : Feature {
             for (n in 0..1) {
                 val seen = look()
                 if (seen != null) {
-                    for (c in seen) if (todo.none { Math.hypot(it[0] - c.ux, it[1] - c.uy) < 0.6 }) todo.add(doubleArrayOf(c.ux, c.uy))
+                    for (c in seen) if (todo.none { Math.hypot(it[0] - c.ux, it[1] - c.uy) < 0.6 }) todo.add(doubleArrayOf(c.ux, c.uy + 1.0))   // p118: подбирают ноги, они на клетку ниже центра
                 }
                 Thread.sleep(60L)
             }
@@ -942,7 +960,7 @@ object BerryFarmFeature : Feature {
                 var len = Math.hypot(dx, dy)
                 if (len < 0.05) { dx = 0.0; dy = 1.0; len = 1.0 }
                 val need = Math.hypot(q[0] - px, q[1] - py) + (if (todo.isEmpty()) 0.25 * rounds else 0.0)
-                val ms = Math.max(180L, (need / WALK_CPS * 1000.0).toLong())
+                val ms = Math.max(100L, (need / WALK_CPS * 1000.0).toLong())
                 steps++
                 r.log("LEG " + steps + " round=" + rounds + " ux=" + r.r1(dx) + " uy=" + r.r1(dy) + " ms=" + ms + " more=" + todo.size)
                 send(dx, dy, ms + 400L)
@@ -954,6 +972,10 @@ object BerryFarmFeature : Feature {
             Thread.sleep(LAG_MS + 150L)
         }
         if (left != 0) acc.joyRelease()
+        // p118: перед закрытием куста пишем всё красное, что видно
+        r.tick()
+        val lastF = r.frame
+        if (lastF != null) r.logSpots("CLOSE", r.nearPiles(lastF, false, tx, ty), tx, ty)
         val g = r.pickups - pk0
         r.pickMs += SystemClock.elapsedRealtime() - p0
         r.log("COLLECT_END red_left=" + left + " icons=" + g + " seen_red=" + seenRed + " passes=" + pass + " steps=" + steps)
@@ -974,7 +996,7 @@ object BerryFarmFeature : Feature {
         val results = ArrayList<String>()
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p117 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p118 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 2000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
