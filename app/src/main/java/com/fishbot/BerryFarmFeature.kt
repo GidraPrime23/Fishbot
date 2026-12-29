@@ -995,9 +995,10 @@ object BerryFarmFeature : Feature {
         r.loadObst()
         var why = "disabled"
         val results = ArrayList<String>()
+        var invBefore = -3
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p119 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p120 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 2000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -1005,6 +1006,7 @@ object BerryFarmFeature : Feature {
             for (i in bushes.indices) r.log("  #" + (i + 1) + " " + r.r1(bushes[i][0]) + "," + r.r1(bushes[i][1]))
             if (bushes.isEmpty()) { why = "no_bushes"; return }
             acc.joyReset()
+            invBefore = BerryInventory.count(host, acc, w, h) { s -> r.log(s) }
             val visited = BooleanArray(bushes.size)
             var visits = 0
             r.log("HELPER p119 loaded n=" + BerryHelper.load(host.appContext()) + " " + BerryHelper.learned())
@@ -1075,6 +1077,16 @@ object BerryFarmFeature : Feature {
                 r.joyLogOn(true)
                 acc.joyStop()
                 SystemClock.sleep(600L)
+                // p120: второй счёт и запись в дневник
+                if (why != "no_capture" && why != "no_bushes") {
+                    val after = BerryInventory.count(host, acc, w, h) { s -> r.log(s) }
+                    val gained = if (invBefore >= 0 && after >= 0) (after - invBefore).toString() else "?"
+                    val line = "time=" + System.currentTimeMillis() + " before=" + invBefore + " after=" + after + " gained=" + gained +
+                        " why=" + why + " bushes=" + results.joinToString(",")
+                    r.log("JOURNAL " + line)
+                    BerryInventory.journal(host.appContext(), line)
+                    host.toast("Ягод прибавилось: " + gained)
+                }
             }
             r.joyLogOn(false)
             try { r.pngThread?.join(4000L) } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:1126", quiet) }
