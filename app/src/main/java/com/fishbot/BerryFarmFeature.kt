@@ -362,6 +362,12 @@ object BerryFarmFeature : Feature {
 
         fun loadObst() {
             try {
+                // p121: старые препятствия стираются один раз после обновления игры
+                val mark = java.io.File(host.appContext().filesDir, "obst_p121")
+                if (!mark.exists()) {
+                    java.io.File(host.appContext().filesDir, "fishbot_obstacles.txt").delete()
+                    mark.writeText("1")
+                }
                 val fo = java.io.File(host.appContext().filesDir, "fishbot_obstacles.txt")
                 if (fo.isFile) {
                     for (line in fo.readLines()) {
@@ -998,7 +1004,7 @@ object BerryFarmFeature : Feature {
         var invBefore = -3
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p120 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p121 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 2000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)

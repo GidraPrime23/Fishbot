@@ -826,7 +826,32 @@ object BerryScanFeature : Feature {
         return null
     }
 
+    // p121: после обновления игры кусты переставлены; старый список заменяется этим один раз (по скриншотам 30.12)
+    private val NEW_BUSHES = doubleArrayOf(420.2, 389.0, 430.6, 384.9, 436.2, 438.1, 436.2, 490.0, 439.6, 437.8, 441.9, 436.9, 446.9, 393.4, 449.6, 454.1, 451.5, 408.8, 459.1, 484.9, 463.8, 415.7, 469.2, 425.1, 474.5, 430.4, 475.6, 436.8, 478.9, 435.6, 490.1, 416.2, 505.8, 487.3, 512.0, 471.8, 525.8, 383.0, 529.3, 499.5, 530.3, 427.5, 533.7, 367.7, 535.5, 474.7, 536.3, 368.2, 536.7, 379.8, 542.9, 467.3, 544.0, 406.8, 545.1, 433.4, 547.4, 476.7, 557.4, 375.7)
+
+    private fun newBushes(): ArrayList<Saved> {
+        val out = ArrayList<Saved>()
+        for (i in NEW_BUSHES.indices step 2) out.add(Saved(NEW_BUSHES[i], NEW_BUSHES[i + 1], 3, 0, 0L))
+        return out
+    }
+
     private fun loadBushList(host: FeatureHost): ArrayList<Saved> {
+        try {
+            val dir = host.appContext().filesDir
+            val mark = java.io.File(dir, "bushes_p121")
+            if (!mark.exists()) {
+                val list = newBushes()
+                saveBushList(host, list) { _ -> }
+                java.io.File(dir, "fishbot_helper.txt").delete()
+                mark.writeText("1")
+                return list
+            }
+        } catch (quiet: Throwable) { Quiet.note("BerryScanFeature.p121", quiet) }
+        val read = readBushList(host)
+        return if (read.isEmpty()) newBushes() else read
+    }
+
+    private fun readBushList(host: FeatureHost): ArrayList<Saved> {
         val out = ArrayList<Saved>()
         try {
             if (Build.VERSION.SDK_INT < 29) return out
