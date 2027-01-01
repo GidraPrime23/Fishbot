@@ -95,6 +95,8 @@ class FloatingService : Service() {
         running = false
         try { BotAccessibilityService.instance?.setHold(false, 0f, 0f) } catch (quiet: Throwable) { Quiet.note("FloatingService.kt:96", quiet) }
         try { loop?.stop("service") } catch (quiet: Throwable) { Quiet.note("FloatingService.kt:97", quiet) }
+        // p122: выход останавливает и тесты ягод
+        for (f in ALL_FEATURES) { try { f.onDisable(featureHost) } catch (quiet: Throwable) { Quiet.note("FloatingService.p122b", quiet) } }
         panelPassThrough = null
         try { root?.let { wm.removeView(it) } } catch (quiet: Exception) { Quiet.note("FloatingService.kt:99", quiet) }
         try { calibView?.let { wm.removeView(it) } } catch (quiet: Exception) { Quiet.note("FloatingService.kt:100", quiet) }
@@ -360,6 +362,9 @@ class FloatingService : Service() {
     private val featureHost = object : FeatureHost {
         override fun setPanelVisible(visible: Boolean) {
             try { root?.visibility = if (visible) View.VISIBLE else View.GONE } catch (quiet: Exception) { Quiet.note("FloatingService.kt:362", quiet) }
+        }
+        override fun setPanelHidden(hidden: Boolean) {
+            ui.post { try { root?.alpha = if (hidden) 0f else 1f } catch (quiet: Exception) { Quiet.note("FloatingService.p122a", quiet) } }
         }
         override fun stopWork() { if (loop?.active == true) pause() }
         override fun isWorking(): Boolean = loop?.active == true

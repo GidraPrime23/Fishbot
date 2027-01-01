@@ -6,6 +6,8 @@ enum class Need { CAPTURE, TAPS }
 /** То, что оболочка (FloatingService) даёт функции. */
 interface FeatureHost {
     fun setPanelVisible(visible: Boolean)
+    /** p122: временно сделать панель невидимой, чтобы она не закрывала рюкзак на кадре. */
+    fun setPanelHidden(hidden: Boolean)
     fun stopWork()
     fun isWorking(): Boolean
     fun appContext(): android.content.Context

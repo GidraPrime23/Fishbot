@@ -134,8 +134,12 @@ object BerryInventory {
         return if (found) sum else -1
     }
 
-    private fun waitOpen(host: FeatureHost, open: Boolean): ScanFrame? {
-        val end = SystemClock.elapsedRealtime() + 1500L
+    /** p122: тёмная середина экрана: поверх игры открыто окно, даже если шапка не распознана. */
+    private fun isDark(f: ScanFrame): Boolean =
+        f.px.size >= f.w * f.h && share(f, 407, 183, 2305, 1159) { p -> maxOf(rr(p), gg(p), bb(p)) < 70 } > 0.45
+
+    private fun waitOpen(host: FeatureHost, open: Boolean, ms: Long): ScanFrame? {
+        val end = SystemClock.elapsedRealtime() + ms
         while (SystemClock.elapsedRealtime() < end) {
             SystemClock.sleep(60L)
             val f = host.grabFrame() ?: continue
@@ -144,26 +148,53 @@ object BerryInventory {
         return null
     }
 
-    /** Открыть, прочитать, закрыть. Обычно около секунды. */
-    fun count(host: FeatureHost, acc: BotAccessibilityService, w: Int, h: Int, log: (String) -> Unit): Int {
+    /** Открыть, прочитать, закрыть. p122: две раскладки рюкзака; на время счёта панель скрыта. */
+    fun count(host: FeatureHost, acc: BotAccessibilityService, w: Int, h: Int, alive: () -> Boolean, log: (String) -> Unit): Int {
         val t0 = SystemClock.elapsedRealtime()
         var res = -3
         try {
-            var f = host.grabFrame()
-            if (f == null || !isOpen(f)) {
-                acc.tap(w * 0.957f, h * 0.919f)
-                f = waitOpen(host, true)
-            }
-            if (f != null) {
-                SystemClock.sleep(150L)
-                res = read(host.grabFrame() ?: f)
-                for (attempt in 0..1) {
-                    acc.tap(w * 0.8636f, h * 0.0689f)
-                    if (waitOpen(host, false) != null) break
-                    log("INV close_retry")
+            host.setPanelHidden(true)
+            SystemClock.sleep(150L)
+            val first = host.grabFrame()
+            if (first == null) {
+                log("INV no_frame " + host.grabWhy())
+            } else {
+                var open: ScanFrame? = if (isOpen(first)) first else null
+                var unknown = false   // после нажатия появилось окно, которое не распознано
+                val wasDark = isDark(first)
+                val fx = floatArrayOf(0.957f, 0.900f)
+                val fy = floatArrayOf(0.919f, 0.903f)
+                var i = 0
+                while (open == null && !unknown && i < fx.size && alive()) {
+                    acc.tap(w * fx[i], h * fy[i])
+                    open = waitOpen(host, true, 2500L)
+                    if (open == null) {
+                        val g = host.grabFrame()
+                        unknown = !wasDark && g != null && isDark(g)
+                    }
+                    log("INV bag layout=" + (i + 1) + " open=" + (open != null) + " unknown_window=" + unknown)
+                    i++
+                }
+                if (open != null && alive()) {
+                    SystemClock.sleep(150L)
+                    res = read(host.grabFrame() ?: open)
+                }
+                if (open != null || unknown) {
+                    for (attempt in 0..1) {
+                        acc.tap(w * 0.8636f, h * 0.0689f)
+                        if (open != null) {
+                            if (waitOpen(host, false, 1500L) != null) break
+                        } else {
+                            SystemClock.sleep(700L)
+                            val g = host.grabFrame()
+                            if (g != null && !isDark(g)) break
+                        }
+                        log("INV close_retry")
+                    }
                 }
             }
         } catch (e: Throwable) { Quiet.note("BerryInventory.count", e) }
+        finally { host.setPanelHidden(false) }
         log("INV count=" + res + " ms=" + (SystemClock.elapsedRealtime() - t0))
         return res
     }

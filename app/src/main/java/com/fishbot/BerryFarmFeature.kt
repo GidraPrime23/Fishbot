@@ -17,9 +17,8 @@ object BerryFarmFeature : Feature {
     override val defaultOn = false
 
     @Volatile private var runId = 0
+    @Volatile private var busyRun = 0   // p122: номер идущего теста, 0 = не идёт
     private val DETOUR = doubleArrayOf(45.0, -45.0, 90.0, -90.0, 135.0, -135.0)
-    /** Красного в зоне ника заметно больше обычного (без ягод около 105, с ягодами 200–380). */
-    private const val LABEL_RED_THR = 120
     /** Кувырок только когда до цели дальше этого (в клетках), перезарядка около 1,5 с. */
     private const val ROLL_MIN_DIST = 7.0
     private const val ROLL_GAP_MS = 1600L
@@ -54,6 +53,7 @@ object BerryFarmFeature : Feature {
 
     override fun onDisable(host: FeatureHost) {
         runId++
+        if (busyRun == 0) return
         try { BotAccessibilityService.instance?.joyStop() } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:57", quiet) }
     }
 
@@ -66,35 +66,6 @@ object BerryFarmFeature : Feature {
         if (sx >= -16.0 && sx <= 24.0 && sy >= -55.0 && sy <= 45.0) return true
         if (exBush && sx >= -8.0 && sx <= 80.0 && sy >= -35.0 && sy <= 40.0) return true
         return false
-    }
-
-    /** Красные точки в зоне значка клана и ника над головой (ягоды могут лежать под ником). -1 если кадра нет. */
-    private fun labelRed(f: ScanFrame): Int {
-        val w = f.w
-        val h = f.h
-        val px = f.px
-        if (px.size < w * h) return -1
-        val s = w / 2712.0
-        val cxp = (0.500 * w).toInt()
-        val cyp = (0.501 * h).toInt()
-        val xa = Math.max(0, cxp + (-108.0 * s).toInt())
-        val xb = Math.min(w - 1, cxp + (-44.0 * s).toInt())
-        val ya = Math.max(0, cyp + (-118.0 * s).toInt())
-        val yb = Math.min(h - 1, cyp + (-28.0 * s).toInt())
-        var n = 0
-        for (y in ya..yb) {
-            val row = y * w
-            for (x in xa..xb) {
-                val p = px[row + x]
-                val r = (p shr 16) and 255
-                if (r < 160) continue
-                val g = (p shr 8) and 255
-                val b = p and 255
-                if (g * 100 > 62 * r || b * 100 > 62 * r) continue
-                n++
-            }
-        }
-        return n
     }
 
     /** Красные пятна в окне ±4.5 x ±5.0 клетки вокруг персонажа, по ближайшему к нему первым. */
@@ -344,7 +315,7 @@ object BerryFarmFeature : Feature {
             // p118: джойстик задаёт угол на экране, клетка 57x37 px: вертикаль сжимаем
             val sy = dy * 37.0 / 57.0
             val len = Math.hypot(dx, sy)
-            if (len < 1e-6) return
+            if (len < 1e-6 || !alive()) return
             val ex = ax + (dx / len).toFloat() * travel
             val ey = ay - (sy / len).toFloat() * travel
             lastEx = ex
@@ -462,7 +433,7 @@ object BerryFarmFeature : Feature {
                             lastEx = keepX
                             lastEy = keepY
                         }
-                        acc.joyMove(ax, ay, lastEx, lastEy, 2, 1200L)
+                        if (alive()) acc.joyMove(ax, ay, lastEx, lastEy, 2, 1200L)
                     } else if (!released) {
                         acc.joyRelease()
                         released = true
@@ -625,16 +596,6 @@ object BerryFarmFeature : Feature {
             return "disabled"
         }
 
-        /** Красного в зоне ника заметно больше обычного: ягоды могут лежать под ником. Берёт последний кадр без нового снимка. */
-        fun labelHot(tag: String): Boolean {
-            val fr = frame ?: return false
-            val n = labelRed(fr)
-            val hot = n > LABEL_RED_THR
-            log(tag + " label_red=" + n + " thr=" + LABEL_RED_THR + (if (hot) " HOT" else ""))
-            if (hot) labelHits++
-            return hot
-        }
-
         /** Значок рюкзака «<<<» справа сверху: что-то подобрали. Считает включения значка по кадрам. */
         fun iconTick(f: ScanFrame) {
             val fw = f.w
@@ -667,33 +628,6 @@ object BerryFarmFeature : Feature {
             iconOn = on
         }
 
-        /** Круг вокруг места, где стоим: прямые отрезки подряд без остановок (квадрат ±half клеток). Значок подбора смотрим каждые ~60 мс. */
-        fun ringWalk(half: Double) {
-            val pts = arrayOf(doubleArrayOf(-half, half), doubleArrayOf(half, half), doubleArrayOf(half, -half), doubleArrayOf(-half, -half), doubleArrayOf(-half, half))
-            var cx = 0.0
-            var cy = 0.0
-            val t1 = SystemClock.elapsedRealtime()
-            for (q in pts) {
-                if (!alive()) break
-                val dx = q[0] - cx
-                val dy = q[1] - cy
-                val len = Math.hypot(dx, dy)
-                val ms = (len * CELL_MS).toLong()
-                sendDir(dx, dy, ms + 150L)
-                val tEnd = SystemClock.elapsedRealtime() + ms
-                while (alive() && SystemClock.elapsedRealtime() < tEnd) {
-                    val fr = host.grabFrame()
-                    if (fr != null) iconTick(fr)
-                    val rest = tEnd - SystemClock.elapsedRealtime()
-                    if (rest > 0L) Thread.sleep(Math.min(60L, rest))
-                }
-                cx = q[0]
-                cy = q[1]
-            }
-            acc.joyRelease()
-            log("RING half=" + half + " ms=" + (SystemClock.elapsedRealtime() - t1))
-        }
-
         fun joyLogOn(on: Boolean) {
             if (on) {
                 acc.joyLog = { s: String -> log("  J " + s) }
@@ -714,104 +648,6 @@ object BerryFarmFeature : Feature {
                 " to_bush=" + (if (haveXy) r1(Math.hypot(curX + p.ux - bx, curY + p.uy - by)) else "?"))
         }
 
-        /** Идти к красному пятну по смещению на кадре. Ближе 1,2 клетки короткими толчками. */
-        fun pickPile(tag: String, maxMs: Long, bx: Double, by: Double): String {
-            val tS = SystemClock.elapsedRealtime()
-            var res = "timeout"
-            var lost = 0
-            var weak = 0
-            var last: Pile? = null
-            var prev: Pile? = null
-            var prevHold = 0L
-            var px0 = 0
-            var py0 = 0
-            var had = false
-            var cap = 100000L
-            while (alive()) {
-                if (SystemClock.elapsedRealtime() - tS > maxMs) break
-                tick()
-                val f = frame
-                if (f == null) { Thread.sleep(150); continue }
-                val ps = nearPiles(f, false, bx, by)
-                if (ps.isEmpty()) {
-                    val l = last
-                    if (l != null) log(tag + " VANISH last_ux=" + r1(l.ux) + " last_uy=" + r1(l.uy) + " after_push=" + pushes)
-                    if (l != null && Math.hypot(l.ux, l.uy) < 1.3) { res = "reached"; break }
-                    lost++
-                    log(tag + " pile=none " + lost)
-                    if (lost >= 3) { res = "gone"; break }
-                    Thread.sleep(150)
-                    continue
-                }
-                lost = 0
-                val p = ps[0]
-                last = p
-                val d = Math.hypot(p.ux, p.uy)
-                val q = prev
-                if (q != null) {
-                    val mv = Math.hypot(p.ux - q.ux, p.uy - q.uy)
-                    log(tag + " PUSH_EFFECT hold=" + prevHold + " dux=" + r1(p.ux - q.ux) + " duy=" + r1(p.uy - q.uy) +
-                        " dxy=" + (if (had && haveXy) (curX - px0).toString() + "," + (curY - py0) else "?"))
-                    if (prevHold == 80L && mv < 0.15) weak++
-                    // проскок: куча теперь с другой стороны, следующий толчок вдвое короче
-                    if (prevHold > 0L && Math.hypot(q.ux, q.uy) > 0.3 && d > 0.3 && p.ux * q.ux + p.uy * q.uy < 0.0) {
-                        cap = Math.max(60L, prevHold / 2)
-                        overshoots++
-                        log(tag + " OVERSHOOT prev_hold=" + prevHold + " cap=" + cap)
-                    }
-                    prev = null
-                }
-                log(tag + " pile ux=" + r1(p.ux) + " uy=" + r1(p.uy) + " d=" + r1(d) + " red=" + p.red + " box=" + p.bw + "x" + p.bh + " n=" + ps.size)
-                if (d < 0.2) { res = "on_pile"; break }
-                // если 80 мс дважды не сдвинули персонажа, дальше 150 мс
-                val hold0 = if (d < 1.2) (if (weak >= 2) 150L else 80L) else if (d < 1.6) 150L else 300L
-                val hold = if (hold0 > cap) cap else hold0
-                prev = p
-                prevHold = hold
-                px0 = curX
-                py0 = curY
-                had = haveXy
-                pushes++
-                log(tag + " PUSH #" + pushes + " hold=" + hold)
-                sendDir(p.ux, p.uy, hold)
-                Thread.sleep(hold + 250L)
-            }
-            acc.joyRelease()
-            return res
-        }
-
-        fun stepOn(cx: Int, cy: Int, maxMs: Long, tag: String): String {
-            val tStart = SystemClock.elapsedRealtime()
-            var miss = 0
-            var res = "timeout"
-            while (alive()) {
-                if (SystemClock.elapsedRealtime() - tStart > maxMs) break
-                if (!tick()) {
-                    miss++
-                    log(tag + " xy=? " + miss + " " + failWhy)
-                    if (miss > 12) { res = "no_xy"; break }
-                    Thread.sleep(200)
-                    continue
-                }
-                miss = 0
-                val dx = (cx - curX).toDouble()
-                val dy = (cy - curY).toDouble()
-                log(tag + " xy=" + curX + "," + curY + " cell=" + cx + "," + cy + " d=" + dx.toInt() + "," + dy.toInt())
-                val items = scene(tag)
-                var seen = ""
-                for (si in items) {
-                    val d = Math.hypot(si.wx - cx, si.wy - cy)
-                    if (si.kind == "DROP" && d < 4.0) seen = "drop_seen"
-                    if (si.kind == "EMPTY" && d < 2.0) seen = "empty_seen"
-                }
-                if (seen.isNotEmpty()) { res = seen; break }
-                if (dx == 0.0 && dy == 0.0) { res = "on_cell"; break }
-                sendDir(dx, dy, 200L)
-                Thread.sleep(500)
-            }
-            acc.joyRelease()
-            return res
-        }
     }
 
     /** p107: пробег через куст и сбор на ходу: джойстик не отпускаем, направление поправляем по каждому кадру. */
@@ -820,6 +656,7 @@ object BerryFarmFeature : Feature {
         val pk0 = r.pickups
         val s0 = SystemClock.elapsedRealtime()
         var fallen = false
+        var blindPass = false   // p122: после пробега не прочитались X/Y
         var pass = 0
         // команды, которые отправлены, но на кадре ещё не видны: их пробег вычитаем из цели
         val cmdT = ArrayList<Long>()
@@ -889,7 +726,8 @@ object BerryFarmFeature : Feature {
                 if (si.kind == "BUSH" && Math.hypot(si.wx - tx, si.wy - ty) < 1.3) still = true
             }
             fallen = !still && r.frame != null
-            r.log("PASS_RESULT " + pass + " still_full=" + still)
+            blindPass = !r.haveXy
+            r.log("PASS_RESULT " + pass + " still_full=" + still + " xy_lost=" + blindPass)
         }
         r.stepMs += SystemClock.elapsedRealtime() - s0
         if (!fallen) {
@@ -989,7 +827,8 @@ object BerryFarmFeature : Feature {
         if (left == 0) {
             if (seenRed || g >= 1) { r.picked++; return "collected" }
             r.dump("no_pile")
-            return "no_pile"
+            // p122: без X/Y не знаем, был ли куст пуст: хелпер такой визит пустым не считает
+            return if (blindPass) "picked_unknown" else "no_pile"
         }
         r.dump("pile_left")
         return if (left < 0) "picked_unknown" else "pile_left"
@@ -998,13 +837,14 @@ object BerryFarmFeature : Feature {
     private fun session(host: FeatureHost, acc: BotAccessibilityService, my: Int, w: Int, h: Int) {
         val r = Run(host, acc, w, h) { runId == my }
         acc.rollLog = { s: String -> r.log("  R " + s) }
+        busyRun = my
         r.loadObst()
         var why = "disabled"
         val results = ArrayList<String>()
         var invBefore = -3
         try {
             val rt = Runtime.getRuntime()
-            r.log("START p121 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
+            r.log("START p122 stamp=" + r.stamp + " model=" + Build.MODEL + " mfr=" + Build.MANUFACTURER + " sdk=" + Build.VERSION.SDK_INT + " screen=" + w + "x" + h +
                 " mem_free_mb=" + rt.freeMemory() / 1048576L + " mem_total_mb=" + rt.totalMemory() / 1048576L + " mem_max_mb=" + rt.maxMemory() / 1048576L)
             while (runId == my && SystemClock.elapsedRealtime() - r.t0 < 2000L) Thread.sleep(50)
             val bushes = BerryScanFeature.bushPoints(host)
@@ -1012,7 +852,7 @@ object BerryFarmFeature : Feature {
             for (i in bushes.indices) r.log("  #" + (i + 1) + " " + r.r1(bushes[i][0]) + "," + r.r1(bushes[i][1]))
             if (bushes.isEmpty()) { why = "no_bushes"; return }
             acc.joyReset()
-            invBefore = BerryInventory.count(host, acc, w, h) { s -> r.log(s) }
+            invBefore = BerryInventory.count(host, acc, w, h, { runId == my }) { s -> r.log(s) }
             val visited = BooleanArray(bushes.size)
             var visits = 0
             r.log("HELPER p119 loaded n=" + BerryHelper.load(host.appContext()) + " " + BerryHelper.learned())
@@ -1085,7 +925,7 @@ object BerryFarmFeature : Feature {
                 SystemClock.sleep(600L)
                 // p120: второй счёт и запись в дневник
                 if (why != "no_capture" && why != "no_bushes") {
-                    val after = BerryInventory.count(host, acc, w, h) { s -> r.log(s) }
+                    val after = BerryInventory.count(host, acc, w, h, { runId == my }) { s -> r.log(s) }
                     val gained = if (invBefore >= 0 && after >= 0) (after - invBefore).toString() else "?"
                     val line = "time=" + System.currentTimeMillis() + " before=" + invBefore + " after=" + after + " gained=" + gained +
                         " why=" + why + " bushes=" + results.joinToString(",")
@@ -1103,6 +943,7 @@ object BerryFarmFeature : Feature {
             try { r.saveThread?.join(3000L) } catch (quiet: Throwable) { Quiet.note("BerryFarmFeature.kt:1131", quiet) }
             save(host, r)
             if (runId == my) host.toast("Тест окончен: " + why)
+            if (busyRun == my) busyRun = 0
         }
     }
 
